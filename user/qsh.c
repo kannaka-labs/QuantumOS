@@ -138,6 +138,10 @@ static const struct help_row HELP[] = {
      "On the public console this is what keeps a saved machine across sessions."},
     {"net", "http", "<host> [port]", "GET / from a host over TCP",
      "Refused unless the kernel was booted with an egress= grant that allows it (ADR-0030)."},
+    {"net", "hub", "[@ip[:port]] tools | <tool> [json]", "ask the host's hub to run a tool",
+     "The hub's guest door (ADR-0027) decides: allow, ask your person, or deny. Default "
+     "10.0.2.2:7297. "
+     "Needs an egress= grant for that address (ADR-0030)."},
     {"net", "tcpput", "<ip> <port> <bytes>", "send that many bytes over one TCP connection",
      "Up to 16 MiB. Within the egress grant."},
     {"net", "nslookup", "<host>", "resolve a name through the grant's DNS server", ""},
@@ -1061,6 +1065,205 @@ static void http_close(tcp_req_t *req) {
             break;
         }
         yield();
+    }
+}
+
+/* `hub` (#297 slice 6, ADR-0027): ask the HOST's hub to run a tool, through its
+ * guest door. This shell has one way to the door, its own TCP socket, so the
+ * kernel's egress grant (ADR-0030) decides whether it can be reached at all and
+ * the hub's policy decides what happens there. Nothing is decided here: the
+ * guest sends a tool name and the arguments as typed, and prints what the door
+ * answers. The door's first body line is "HUB: <outcome>".
+ *   hub tools                      what the door allows
+ *   hub <tool> [json-object]       run one tool
+ *   hub @<ip>[:<port>] ...         a door somewhere other than 10.0.2.2:7297 */
+#define HUB_PORT 7297
+#define HUB_PRINT_MAX 4096 /* body bytes printed; the door caps its reply well under this */
+
+static void cmd_hub(const char *args) {
+    unsigned char ip[4] = {10, 0, 2, 2}; /* QEMU user-mode networking's name for the host */
+    unsigned port = HUB_PORT;
+
+    if (*args == '@') {
+        char addr[24];
+        int n = 0;
+        args++;
+        while (*args && *args != ' ' && *args != ':' && n < (int)sizeof(addr) - 1) {
+            addr[n++] = *args++;
+        }
+        addr[n] = '\0';
+        if (!parse_ipv4(addr, ip)) {
+            out("qsh: hub: the address after @ must be a dotted quad\r\n");
+            return;
+        }
+        if (*args == ':') {
+            args++;
+            port = 0;
+            while (*args >= '0' && *args <= '9' && port < 100000) {
+                port = port * 10 + (unsigned)(*args - '0');
+                args++;
+            }
+        }
+        if (port == 0 || port > 65535 || (*args && *args != ' ')) {
+            out("qsh: hub: bad port\r\n");
+            return;
+        }
+        while (*args == ' ') {
+            args++;
+        }
+    }
+
+    /* The tool name goes into the request path, so it is letters, digits and
+     * . _ - only: no space, slash or CR/LF can reach the request line. */
+    char tool[80];
+    int tlen = 0;
+    while (args[tlen] && args[tlen] != ' ') {
+        char c = args[tlen];
+        int okc = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') ||
+                  c == '.' || c == '_' || c == '-';
+        if (!okc || tlen >= (int)sizeof(tool) - 1) {
+            out("qsh: hub: a tool name is letters, digits, '.', '_' and '-'\r\n");
+            return;
+        }
+        tool[tlen] = c;
+        tlen++;
+    }
+    tool[tlen] = '\0';
+    if (tlen == 0) {
+        out("qsh: hub: usage: hub [@ip[:port]] tools | <tool> [json]\r\n");
+        return;
+    }
+    const char *body = args + tlen;
+    while (*body == ' ') {
+        body++;
+    }
+    int blen = (int)str_len(body);
+
+    char reqbuf[LINE_MAX + 160];
+    int g;
+    if (blen == 0 && tlen == 5 && tool[0] == 't' && tool[1] == 'o' && tool[2] == 'o' &&
+        tool[3] == 'l' && tool[4] == 's') {
+        g = ghost_put(reqbuf, 0, "GET /v1/tools HTTP/1.0\r\n\r\n");
+    } else {
+        g = ghost_put(reqbuf, 0, "POST /v1/call/");
+        g = ghost_put(reqbuf, g, tool);
+        g = ghost_put(reqbuf, g, " HTTP/1.0\r\nContent-Length: ");
+        g = ghost_put_u(reqbuf, g, (unsigned)blen);
+        g = ghost_put(reqbuf, g, "\r\n\r\n");
+        for (int i = 0; i < blen; i++) {
+            reqbuf[g++] = body[i];
+        }
+    }
+
+    tcp_req_t req;
+    for (unsigned i = 0; i < sizeof(req); i++) {
+        ((unsigned char *)&req)[i] = 0;
+    }
+    long cr = UDP_WOULDBLOCK;
+    long t0 = ticks();
+    for (int guard = 0; guard < 200000 && ticks() - t0 < 600; guard++) {
+        heartbeat();
+        req.sock = 0;
+        for (int i = 0; i < 4; i++) {
+            req.ip[i] = ip[i];
+        }
+        req.port = (unsigned short)port;
+        cr = tcp_(TCP_CONNECT, &req);
+        if (cr != UDP_WOULDBLOCK) {
+            break;
+        }
+        yield();
+    }
+    if (cr != 0) {
+        http_close(&req);
+        if (cr == -4) {
+            out("qsh: hub: denied (no network capability)\r\n");
+        } else if (cr == SYS_EEGRESS) {
+            out("qsh: hub: refused by the egress grant\r\n");
+        } else {
+            out("qsh: hub: no hub door answered\r\n");
+        }
+        return;
+    }
+
+    long sres = UDP_WOULDBLOCK;
+    t0 = ticks();
+    for (int guard = 0; guard < 200000 && ticks() - t0 < 500; guard++) {
+        heartbeat();
+        req.buf = reqbuf;
+        req.len = (unsigned short)g;
+        sres = tcp_(TCP_SEND, &req);
+        if (sres != UDP_WOULDBLOCK) {
+            break;
+        }
+        yield();
+    }
+    if (sres != g) {
+        http_close(&req);
+        out("qsh: hub: send failed\r\n");
+        return;
+    }
+
+    /* Read to EOF. Skip the HTTP head (up to the first blank line), then print
+     * the body: LF becomes CRLF, anything unprintable becomes '?', and at most
+     * HUB_PRINT_MAX bytes are shown. The door is on the host, but what it sends
+     * still goes to a terminal, so no escape sequence passes. */
+    char chunk[512];
+    int state = 0; /* how much of "\r\n\r\n" has matched; 4 = in the body */
+    long shown = 0;
+    int cut = 0, reset = 0, any = 0;
+    long tr = ticks();
+    for (int guard = 0; guard < 2000000; guard++) {
+        heartbeat();
+        if (ticks() - tr > 3500) { /* the hub's own call timeout is 30 s */
+            reset = 1;
+            break;
+        }
+        req.buf = chunk;
+        req.len = (unsigned short)sizeof(chunk);
+        long rr = tcp_(TCP_RECV, &req);
+        if (rr == 0) {
+            break;
+        }
+        if (rr == UDP_WOULDBLOCK) {
+            yield();
+            continue;
+        }
+        if (rr < 0) {
+            reset = 1;
+            break;
+        }
+        for (long i = 0; i < rr; i++) {
+            char c = chunk[i];
+            if (state < 4) {
+                if (c == ((state & 1) ? '\n' : '\r')) {
+                    state++;
+                } else {
+                    state = (c == '\r') ? 1 : 0;
+                }
+                continue;
+            }
+            any = 1;
+            if (shown >= HUB_PRINT_MAX) {
+                cut = 1;
+                continue;
+            }
+            shown++;
+            if (c == '\n') {
+                out("\r\n");
+            } else if (c == '\t' || (c >= ' ' && c <= '~')) {
+                out_bytes(&c, 1);
+            } else if (c != '\r') {
+                out("?");
+            }
+        }
+    }
+    http_close(&req);
+    if (cut) {
+        out("qsh: hub: output cut at 4096 bytes\r\n");
+    }
+    if (reset || !any) {
+        out("qsh: hub: the door closed without a complete answer\r\n");
     }
 }
 
@@ -2104,6 +2307,10 @@ static void execute(const char *line) {
         cmd_http(a);
     } else if (is_cmd(line, "http")) {
         out("qsh: http: usage: http <host> [port]\r\n");
+    } else if ((a = arg_of(line, "hub")) != 0) {
+        cmd_hub(a);
+    } else if (is_cmd(line, "hub")) {
+        out("qsh: hub: usage: hub [@ip[:port]] tools | <tool> [json]\r\n");
     } else if ((a = arg_of(line, "tcpput")) != 0) {
         cmd_tcpput(a);
     } else if (is_cmd(line, "tcpput")) {

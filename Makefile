@@ -143,7 +143,7 @@ OBJECTS = $(KERNEL_SOURCES:$(KERNEL_DIR)/src/%.c=$(BUILD_DIR)/%.o) \
 
 # Targets
 .PHONY: ci-isa-baseline
-.PHONY: all clean kernel run debug dump test test-list test-coverage ci-smoke ci-smoke-rebirth-auth ci-smoke-mem256 ci-smoke-mem512 ci-smoke-sched ci-smoke-sched-load ci-smoke-disk ci-smoke-disk-virtio ci-smoke-disk-upgrade ci-smoke-net ci-smoke-http ci-smoke-net-virtio ci-smoke-httpd ci-smoke-quiet ci-smoke-resonant ci-smoke-qseed ci-smoke-swarm ci-smoke-mcp ci-smoke-mcp-gate ci-smoke-qsubmit ci-smoke-society ci-smoke-society-gate ci-smoke-society-agents ci-smoke-society-agents-gate ci-smoke-society3 ci-smoke-society3-gate ci-smoke-society4 ci-smoke-society4-gate ci-smoke-society-agents-n ci-smoke-society-agents-n-gate ci-smoke-iso ci-smoke-iso-uefi ci-smoke-kbd ci-smoke-noserial ci-smoke-screen swarm-pingpong qos-agent qos-agent-list qos-claude qos-claude-list ci-smoke-rng ci-smoke-net-nogrant ci-smoke-egress ci-smoke-egress-escape ci-smoke-net-e1000 ci-smoke-net-virtio-nofeat ci-smoke-http-big ci-smoke-net-virtio-tap ci-smoke-tcp-put ci-smoke-qsave qsave-check-test
+.PHONY: all clean kernel run debug dump test test-list test-coverage ci-smoke ci-smoke-hub-guest ci-smoke-hub-guest-gate ci-smoke-rebirth-auth ci-smoke-mem256 ci-smoke-mem512 ci-smoke-sched ci-smoke-sched-load ci-smoke-disk ci-smoke-disk-virtio ci-smoke-disk-upgrade ci-smoke-net ci-smoke-http ci-smoke-net-virtio ci-smoke-httpd ci-smoke-quiet ci-smoke-resonant ci-smoke-qseed ci-smoke-swarm ci-smoke-mcp ci-smoke-mcp-gate ci-smoke-qsubmit ci-smoke-society ci-smoke-society-gate ci-smoke-society-agents ci-smoke-society-agents-gate ci-smoke-society3 ci-smoke-society3-gate ci-smoke-society4 ci-smoke-society4-gate ci-smoke-society-agents-n ci-smoke-society-agents-n-gate ci-smoke-iso ci-smoke-iso-uefi ci-smoke-kbd ci-smoke-noserial ci-smoke-screen swarm-pingpong qos-agent qos-agent-list qos-claude qos-claude-list ci-smoke-rng ci-smoke-net-nogrant ci-smoke-egress ci-smoke-egress-escape ci-smoke-net-e1000 ci-smoke-net-virtio-nofeat ci-smoke-http-big ci-smoke-net-virtio-tap ci-smoke-tcp-put ci-smoke-qsave qsave-check-test
 
 all: kernel
 
@@ -2853,6 +2853,18 @@ ci-smoke-keyauth: kernel ci-smoke-keyauth-gate
 ci-smoke-keyauth-gate:
 	@echo "=== QuantumOS authenticated-FSYN Test (ADR-0019 B-frame-auth) ==="
 	timeout -k 5 $(KEYAUTH_GATE_TIMEOUT) python3 scripts/test_qos_keyauth.py
+
+# Hub guest door (#297 slice 6, ADR-0027): qsh's `hub` command in a booted guest asks
+# the host's hub to run tools, through the egress grant (ADR-0030), the door's
+# allow-list and the hub policy. Real hub core and door, fake downstream server.
+# Revert-confirmed: without the allow-list check in nats_connector.py, case c fails.
+HUB_GUEST_GATE_TIMEOUT ?= 240s
+
+ci-smoke-hub-guest: kernel ci-smoke-hub-guest-gate
+
+ci-smoke-hub-guest-gate:
+	@echo "=== QuantumOS hub guest door Test (#297 slice 6) ==="
+	timeout -k 5 $(HUB_GUEST_GATE_TIMEOUT) python3 scripts/test_qos_hub_guest.py
 
 # Rebirth fail-closed (#374): a watchdog-reborn fieldsyncd admits no peer frame
 # until swarm_svc answers it with the key or with "NOKEY". Rebuilds the user

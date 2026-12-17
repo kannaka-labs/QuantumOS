@@ -602,7 +602,7 @@ class QosVM:
 
     # -- lifecycle ----------------------------------------------------------
     def boot(self, qseed=None, timeout=30, *, netdev=None, append_extra="",
-             quiet=True, mac=None, expect_qseed=_UNSET, arm_signals=True):
+             quiet=True, mac=None, expect_qseed=_UNSET, arm_signals=True, egress=_UNSET):
         """Boot one QuantumOS VM. The keyword-only args exist so a QosSociety can
         boot a COUPLED member without changing any single-VM caller's behaviour
         (all defaults reproduce the original boot exactly):
@@ -613,7 +613,9 @@ class QosVM:
           mac          per-node NIC MAC (ARP on a shared L2 needs distinct MACs);
           expect_qseed verify the attestation against a DIFFERENT qseed than the
                        one booted (the negative-admission path); default = qseed;
-          arm_signals  False when composed under a society (single owner reaps)."""
+          arm_signals  False when composed under a society (single owner reaps);
+          egress       the ADR-0030 grant token (`egress=...`) in place of the wide
+                       default, or None for no grant at all (the NIC stays off)."""
         if self.proc is not None:
             raise QosError("a VM is already running — shut it down first")
         if not os.path.exists(self.kernel):
@@ -638,7 +640,13 @@ class QosVM:
         # the QSH banner, ISOLATION-VERIFIED settle marker, and net-readiness
         # gate all still work. -netdev gives the guest its NIC so qos_fetch can
         # reach the network (SSRF-guarded host-side in fetch()).
-        tokens = [EGRESS_WIDE]   # ADR-0030: the harness's VMs are networked on purpose
+        if egress is _UNSET:
+            egress = EGRESS_WIDE     # ADR-0030: the harness's VMs are networked on purpose
+        elif egress is not None and not re.match(r"^egress=[\x21-\x7e]{1,255}$", egress):
+            self._listen.close()
+            self._listen = None
+            raise QosError("egress must be one `egress=...` cmdline token (or None)")
+        tokens = [egress] if egress else []
         if append_extra:
             tokens.append(append_extra.strip())
         if qseed:

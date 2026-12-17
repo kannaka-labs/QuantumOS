@@ -20,7 +20,7 @@ capabilities + attestation), not bolted on — conscience before wallet.**
 - `user/` — ring-3 citizens (C) + `libq` runtime; `rootfs/` — initrd contents; `/bin` ELFs.
 - `scripts/` — the host Python toolkit (MCP server, `QosVM`/`QosSociety` bridge, gateways).
 - `docs/adr/` — architecture decision records (the authoritative as-built reference).
-- `.github/workflows/` — `ci.yml` (31 jobs), `browser-demo.yml`, `quantum-phase3.yml`, `release.yml`.
+- `.github/workflows/` — `ci.yml` (32 jobs), `browser-demo.yml`, `quantum-phase3.yml`, `release.yml`.
 
 ## Build & test (WSL/Linux)
 

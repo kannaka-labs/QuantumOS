@@ -503,6 +503,24 @@ jobs:
         path: quantum_test_results.txt
         retention-days: 7
 
+  hub-guest:
+    name: Hub guest door (#297 slice 6, the guest asks the hub through the egress grant)
+    runs-on: ubuntu-26.04   # explicit image, see #346
+    needs: [build]
+    # Single-sourced `make ci-smoke-hub-guest`: boots a guest whose egress grant names
+    # only the hub's door and drives qsh's `hub` command against the real policy core
+    # and door (standard library only) with a recording fake downstream server.
+    steps:
+    - name: Checkout code
+      uses: actions/checkout@v4
+    - name: Install dependencies
+      run: |
+        sudo apt-get update
+        sudo apt-get install -y build-essential qemu-system-x86 nasm
+        rustup target add x86_64-unknown-none   # the Rust citizens (user/rust, #263)
+    - name: Boot a guest and ask the hub from inside it
+      run: make ci-smoke-hub-guest
+
   rebirth-auth:
     name: Rebirth fail-closed gate (#374, a reborn fieldsyncd holds the wire)
     runs-on: ubuntu-26.04   # explicit image, see #346

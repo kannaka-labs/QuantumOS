@@ -243,6 +243,62 @@ polite client, not an adversary. The global limit, the backlog cap and the NATS 
 publish permission on the subject are what hold against one. Grant that subject only to peers
 you trust.
 
+## From inside the guest (`guest_door.py`, `hub` in qsh)
+
+An optional `"guest"` entry opens a door for a citizen **inside** the QuantumOS guest (#297
+slice 6). Off unless configured; standard library only.
+
+```json
+"guest": {"name": "qos-dev", "port": 7297, "bind": "127.0.0.1",
+          "allow": ["kannaka.kannaka_status", "kannaka.kannaka_recall"],
+          "rate": {"per_identity_per_min": 20, "global_per_min": 120},
+          "max_conns": 4, "max_reply": 2048, "dry_run": false}
+```
+
+Boot the guest with a grant that names the door and nothing else, then ask from qsh:
+
+```
+qemu-system-x86_64 -kernel build/x86_64/kernel.elf32 \
+  -append "egress=ttl=3600;bytes=4194304;allow=10.0.2.2:7297/tcp;listen=" \
+  -netdev user,id=n0 -device rtl8139,netdev=n0 -serial stdio -display none
+
+qsh> hub tools
+HUB: ok
+kannaka.kannaka_recall	allow
+kannaka.kannaka_status	allow
+qsh> hub kannaka.kannaka_recall {"query": "tide"}
+HUB: ok
+...
+```
+
+Three gates, each refusing before anything runs:
+
+1. **The kernel's egress grant** (ADR-0030). Without `allow=<host>:<port>/tcp` the guest cannot
+   connect: `qsh: hub: refused by the egress grant`. A grant that names only the door leaves
+   the guest exactly one way out.
+2. **The door's allow-list**: empty by default, which allows nothing, and narrower than the hub
+   policy. The hub's own tools are never reachable, as on NATS.
+3. **The hub policy.** `allow` runs and the output goes back, as printable ASCII, cut at
+   `max_reply` bytes. `deny` is refused. `ask` stores the call with origin `guest:<name>`;
+   the guest is told `HUB: approval_required <id>` and **never gets the result**: the person
+   approves, and their own agent runs the stored call with `hub_call_approved`.
+
+The wire is `GET /v1/tools` and `POST /v1/call/<tool>` (body: the arguments as one JSON
+object), HTTP/1.0, plain text back with `HUB: <outcome>` as the first line. Ledger rows are
+`hub_guest_listening`, `hub_guest_cmd` and `hub_guest_refusals`, bounded as on NATS.
+
+Limits of this slice, stated plainly:
+
+- **The door does not authenticate the guest.** Whatever connects to the port is recorded as
+  `guest:<name>`. Keep the bind on loopback (the default); other local processes can connect,
+  and they are inside the hub's trust boundary already.
+- **Plain TCP.** No TLS in the guest. Loopback or a host-only network only.
+- **qsh only.** The command is a shell builtin, so a person or an agent at the console can
+  use it; other citizens (agentd, the Rust citizens) cannot yet.
+- **Short arguments.** A qsh line is 120 characters, so the JSON has to fit in what is left.
+
+Gate: `make ci-smoke-hub-guest` boots a guest against a real door.
+
 ## Trust boundary
 
 The policy holds for an agent that reaches tools only through the hub. Downstream servers run
@@ -251,7 +307,7 @@ you are happy for allowed tools to use.
 
 ## Tests
 
-`python3 -m pytest -q tools/qos-hub`: 81 tests (8 hub, 19 CLI connector, 6 HTTP, 10 installed defaults, 38 NATS channel with the client mocked). They cover the policy matching, allow, deny
+`python3 -m pytest -q tools/qos-hub`: 95 tests (8 hub, 19 CLI connector, 6 HTTP, 10 installed defaults, 38 NATS channel with the client mocked, 14 guest door over real loopback TCP). They cover the policy matching, allow, deny
 never reaching the server, ask holding the exact call and releasing it only with the key and
 only once, a tampered or expired approval refused, unknown tools asking, a broken downstream
 server not hiding the others, the approval CLI, and a full run over real MCP stdio with a
