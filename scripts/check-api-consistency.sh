@@ -203,7 +203,9 @@ echo ""
 echo -e "${BLUE}[3/4] Checking for undeclared function calls...${NC}"
 
 # Known external/builtin functions to ignore
-KNOWN_EXTERNALS="memset memcpy strlen strncpy printf snprintf boot_log boot_panic early_console_write early_console_init __builtin_offsetof offsetof"
+# hmac_sha256 / hmac_sha256_equal: the tree's one SHA-256, header-only in user/sha256.h, which
+# kernel/src/hubkey.c includes directly (ADR-0027 amendment 2) rather than keep a second copy.
+KNOWN_EXTERNALS="memset memcpy strlen strncpy printf snprintf boot_log boot_panic early_console_write early_console_init __builtin_offsetof offsetof hmac_sha256 hmac_sha256_equal"
 
 for func in "${!CALLED_FUNCTIONS[@]}"; do
     # Skip if declared

@@ -101,3 +101,37 @@ hub to run a tool, through a **guest door** (`tools/qos-hub/guest_door.py`).
 Gate: `make ci-smoke-hub-guest`, a real boot against the real door with a recording fake
 downstream. Revert-confirmed: without the allow-list check, a tool the door does not list
 runs, and case c fails.
+
+## Amendment 2, 2026-12-17: the door authenticates the guest, and knows the citizen
+
+The first guest door trusted its loopback port. This amendment gives it a key.
+
+- **The host shares a per-boot key with the kernel**, on the command line (`hub_key=<64 hex>`),
+  the way `egress_key=` already works. Ring 3 cannot read the command line.
+- **The kernel signs; ring 3 never holds the key.** `SYSINFO_HUBAUTH` MACs a request for a
+  caller that holds the network capability, and puts the caller's own process name inside the
+  MAC. A broker citizen holding the key was the alternative. It was rejected: it would add a
+  service, an IPC topology that qsh's single-IPC-cap routing does not tolerate, and a rebirth
+  problem (#374's), and the name it reported would be a ring-3 claim. The kernel already knows
+  who is calling.
+- **Per-citizen identity.** The door records `guest:<name>/<citizen>` and can give each
+  citizen its own allow-list. "Which program inside the VM asked" is now a kernel statement.
+- **Freshness by challenge.** A single-use nonce from the door, not a counter: a counter
+  would have to survive citizen rebirths and VM reboots under one key.
+- **Both directions.** The door MACs its reply under a different label, and the kernel checks
+  it for the guest without ever handing ring 3 a reply-direction tag. A keyed guest refuses an
+  unkeyed door.
+
+**On the ABI freeze (ADR-0020).** `SYSINFO_HUBAUTH` is a new sub-op of an existing syscall,
+as `SYSINFO_SCHED` was after the freeze; no syscall number, struct or error code changes and
+`contracts/abi/v1.golden` is untouched. It does stretch `SYS_SYSINFO`: this sub-op is
+capability-checked and writes a credential, where the others report text. If a v2 ABI is cut,
+it should become its own syscall. Recorded here so that is a decision, not an accident.
+
+**Not covered.** The key is on QEMU's command line and in a file on the host. Traffic is
+plain TCP. A program started with `run` holds no network capability, so it cannot call yet.
+
+Gate: `make ci-smoke-hub-guest`, cases h to k and VM 4. Revert-confirmed twice: a door that
+accepts any tag lets the wrong-key guest's call run (VM 4 fails); a kernel that confirms any
+reply tag lets a forged reply through (case k fails).
+

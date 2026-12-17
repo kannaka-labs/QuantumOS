@@ -292,6 +292,11 @@ class CommandChannel:
         except Exception as e:  # noqa: BLE001
             log.warning("reply failed: %s", type(e).__name__)
 
+    def allowed(self, identity: str, cmd: str) -> bool:
+        """The channel's own allow-list (gate 3). One list for every identity on NATS; the guest
+        door overrides this to give each citizen its own."""
+        return any(fnmatch.fnmatchcase(cmd, p) for p in self.allow)
+
     def _ledger(self, identity, cmd, outcome, **extra) -> None:
         self.hub.ledger.event(f"hub_{self.KIND}_cmd", identity=identity, cmd=cmd, outcome=outcome, **extra)
 
@@ -347,7 +352,7 @@ class CommandChannel:
         if hit:
             return self._refuse(rid, identity, cmd, "rate_limited",
                                 f"the {hit} rate limit is reached; try again in a minute", dry, limit=hit)
-        if cmd in NEVER_OVER_NATS or not any(fnmatch.fnmatchcase(cmd, p) for p in self.allow):
+        if cmd in NEVER_OVER_NATS or not self.allowed(identity, cmd):
             return self._refuse(rid, identity, cmd, "not_allowed", f"{cmd} is not in this channel's allow-list", dry)
         if cmd not in self.hub.tools:
             return self._refuse(rid, identity, cmd, "no_such_tool", f"no tool {cmd!r}", dry)

@@ -295,6 +295,19 @@
 #define SYSINFO_SCHED                                                                              \
     6 /* scheduler baseline line: "SCHED: switches=.. preempt=.. ticks=.. maxgap=.. spread=.. runnable=.." (ADR-0022) */
 
+/* SYSINFO_HUBAUTH (#297, ADR-0027 amendment 2): the kernel MACs a hub-door request, or checks
+ * the MAC on a reply, with the `hub_key=` the host booted it with, and binds the CALLER'S
+ * process name into the MAC. Needs the network capability (a MAC is no use without a socket).
+ * The buffer is in/out; buf[0] selects the direction:
+ * msg is text and ends at its first NUL (or at len), at most 512 bytes:
+ *   1 sign:   in  buf = 0x01 || msg || NUL                len = buffer size, >= 64
+ *             out buf = tag[32] || citizen name || NUL    returns 32 + strlen(name)
+ *             returns 0 when the kernel has no hub_key (the caller sends unsigned)
+ *   2 verify: in  buf = 0x02 || tag[32] || msg || NUL     nothing is written
+ *             returns 1 if the tag is the door's for this caller and msg, else 0
+ * Errors: -4 EPERM (no network capability), -1 EINVAL (bad mode or sizes), -2 EFAULT. */
+#define SYSINFO_HUBAUTH 7
+
 /* Bytes SYS_CONS will move per call at most (bounds the kernel bounce buffer). */
 #define CONS_MAX_BYTES 256
 

@@ -287,17 +287,45 @@ The wire is `GET /v1/tools` and `POST /v1/call/<tool>` (body: the arguments as o
 object), HTTP/1.0, plain text back with `HUB: <outcome>` as the first line. Ledger rows are
 `hub_guest_listening`, `hub_guest_cmd` and `hub_guest_refusals`, bounded as on NATS.
 
-Limits of this slice, stated plainly:
+### A keyed door
 
-- **The door does not authenticate the guest.** Whatever connects to the port is recorded as
-  `guest:<name>`. Keep the bind on loopback (the default); other local processes can connect,
-  and they are inside the hub's trust boundary already.
-- **Plain TCP.** No TLS in the guest. Loopback or a host-only network only.
-- **qsh only.** The command is a shell builtin, so a person or an agent at the console can
-  use it; other citizens (agentd, the Rust citizens) cannot yet.
-- **Short arguments.** A qsh line is 120 characters, so the JSON has to fit in what is left.
+Without a key the door trusts its port. With one, it knows the request came from a guest
+booted with that key, and **which citizen** in it:
 
-Gate: `make ci-smoke-hub-guest` boots a guest against a real door.
+```
+python3 -c "import secrets; print(secrets.token_hex(32))" > ~/.qos/hub-door.key   # 0600; one per boot
+"guest": {..., "key_file": "~/.qos/hub-door.key",
+          "citizens": {"qsh": ["kannaka.*"], "rkannaka": ["kannaka.kannaka_recall"]}}
+qemu-system-x86_64 ... -append "hub_key=$(cat ~/.qos/hub-door.key) egress=...allow=10.0.2.2:7297/tcp;listen="
+```
+
+- **The key never enters ring 3.** Ring 3 cannot read the command line. A citizen asks the
+  kernel to MAC its request (`SYSINFO_HUBAUTH`, needs the network capability), and the kernel
+  puts the caller's own process name inside the MAC. The door records the call as
+  `guest:<name>/<citizen>`, and `citizens` gives each one its own allow-list (a citizen not
+  named there gets nothing).
+- **Each request is fresh.** The guest fetches a nonce (`GET /v1/nonce`: single use, 30 s, at
+  most 64 outstanding) and the MAC covers it, the method, the path and the body's SHA-256. A
+  missing or wrong tag, or a nonce that is unknown, used or expired, is `HUB: unauthenticated`
+  and reaches no gate.
+- **Replies are authenticated too.** The door MACs its answer; the guest accepts it only if
+  the kernel confirms the tag. A keyed guest refuses an unkeyed door outright.
+
+Limits, stated plainly:
+
+- **Without `key_file` the door authenticates nobody.** Whatever connects to the port is
+  recorded as `guest:<name>`. Keep the bind on loopback (the default).
+- **The key is as private as the host makes it.** It is in a file and on QEMU's command line,
+  so a local user who can read either can sign as any citizen. Same exposure as `egress_key=`.
+- **Authenticity, not secrecy.** Plain TCP, no TLS in the guest. Loopback or a host-only
+  network only.
+- **Who can call.** `user/hub.h` (`hub_call`) works for any citizen holding the network
+  capability: today that is qsh and the networked services. A program started with `run` has
+  no network capability yet.
+- **Short arguments from the shell.** A qsh line is 120 characters. `hub_call` itself takes
+  1024 bytes.
+
+Gate: `make ci-smoke-hub-guest` boots four guests against real doors.
 
 ## Trust boundary
 
@@ -307,7 +335,7 @@ you are happy for allowed tools to use.
 
 ## Tests
 
-`python3 -m pytest -q tools/qos-hub`: 95 tests (8 hub, 19 CLI connector, 6 HTTP, 10 installed defaults, 38 NATS channel with the client mocked, 14 guest door over real loopback TCP). They cover the policy matching, allow, deny
+`python3 -m pytest -q tools/qos-hub`: 104 tests (8 hub, 19 CLI connector, 6 HTTP, 10 installed defaults, 38 NATS channel with the client mocked, 23 guest door over real loopback TCP). They cover the policy matching, allow, deny
 never reaching the server, ask holding the exact call and releasing it only with the key and
 only once, a tampered or expired approval refused, unknown tools asking, a broken downstream
 server not hiding the others, the approval CLI, and a full run over real MCP stdio with a
