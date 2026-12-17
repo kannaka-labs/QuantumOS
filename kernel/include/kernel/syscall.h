@@ -305,6 +305,10 @@
  *             returns 0 when the kernel has no hub_key (the caller sends unsigned)
  *   2 verify: in  buf = 0x02 || tag[32] || msg || NUL     nothing is written
  *             returns 1 if the tag is the door's for this caller and msg, else 0
+ *   buf[0]=3  THIS CITIZEN'S SAVE KEY (ADR-0034 slice 2). in: 0x03, len >= 32
+ *             out: key[32] = HMAC-SHA256(save_key, "qos-save-v1\n" name)
+ *             returns 32, or 0 if the kernel was booted without save_key=
+ *             The host's key never leaves ring 0, and each citizen name gets its own key.
  * Errors: -4 EPERM (no network capability), -1 EINVAL (bad mode or sizes), -2 EFAULT. */
 #define SYSINFO_HUBAUTH 7
 

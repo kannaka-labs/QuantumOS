@@ -14,7 +14,8 @@ Config, under "guest" in the hub config:
             "allow": ["kannaka.kannaka_status"], (fnmatch patterns; empty allows nothing)
             "rate": {"per_identity_per_min": 20, "global_per_min": 120},
             "max_conns": 4,                      (connections served at once; more are refused "busy")
-            "max_reply": 2048,                   (bytes of output sent to the guest, at most 4096; the rest is cut)
+            "max_reply": 2048,                   (bytes of output sent to the guest, at most 8192; the rest is cut.
+                                                  qsh and /bin/kannaka hold about 5600, /bin/qsave 8192)
             "key_file": "~/.qos/hub-door.key",   (optional: 64 hex digits; the door then REQUIRES signed requests)
             "citizens": {"qsh": ["kannaka.*"]},  (optional, keyed doors only: an allow-list per citizen; a citizen
                                                   not named here gets nothing, and "allow" is then unused)
@@ -78,7 +79,7 @@ except ImportError:
                                 _positive_int)
 
 MAX_HEAD = 2048                  # request line + headers
-MAX_BODY = 4096                  # the arguments; qsh's line is 120 characters, so this is generous
+MAX_BODY = 8192                  # the arguments: a shell line is 120 characters, a sealed save is ~6.3 KB of hex
 READ_TIMEOUT_S = 10
 HTTP = {"ok": (200, "OK"), "approval_required": (202, "Accepted"), "bad_request": (400, "Bad Request"),
         "bad_arguments": (400, "Bad Request"), "not_allowed": (403, "Forbidden"), "denied": (403, "Forbidden"),
@@ -153,8 +154,8 @@ class GuestDoor(CommandChannel):
                                    _positive_int(rate.get("global_per_min"), "rate.global_per_min", 120), clock)
         self.max_conns = _positive_int(cfg.get("max_conns"), "max_conns", 4)
         self.max_reply = _positive_int(cfg.get("max_reply"), "max_reply", 2048)
-        if self.max_reply > 4096:
-            raise ConfigError("guest max_reply is at most 4096 (what the guest client will hold)")
+        if self.max_reply > 8192:
+            raise ConfigError("guest max_reply is at most 8192")
         self.key = load_key(cfg["key_file"]) if cfg.get("key_file") else None
         if self.key is not None and len(name) > 32:
             raise ConfigError("guest name is at most 32 characters on a keyed door (it is recorded as name/citizen)")
@@ -257,6 +258,10 @@ class GuestDoor(CommandChannel):
             aid = (out.get("output") or {}).get("approval", "")
             return f"approval_required {aid}", ("stored for your person to approve (qos-hub pending / approve). "
                                                 "The result does not come back to the guest.")
+        if code == "failed" and out.get("output") is not None:
+            # The tool was allowed, ran, and reported an error: what it said is its result,
+            # and the guest needs it to tell "refused by the store" from "the hub broke".
+            return code, ascii_text(out["output"])
         return code, ascii_text(message)
 
     def render(self, outcome: str, text: str, auth: tuple[str, str] | None = None) -> bytes:

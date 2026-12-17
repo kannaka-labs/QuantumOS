@@ -28,6 +28,32 @@
       },
       "call_timeout_s": 300
     },
+    "saves": {
+      "cli": {
+        "binary": ["python3", "~/QuantumOS/tools/qos-hub/qos_saves.py"],
+        "cwd": "~/.qos/saves-offsite",
+        "timeout_s": 20,
+        "tools": {
+          "put": {
+            "description": "Keep one sealed QuantumOS save (QSAV1, ADR-0034) in the off-site directory, named by its SHA-256. Refuses anything that is not a sealed save. Never overwrites.",
+            "argv": ["put", "--dir", ".", "--name", "{name}", "--hex", "{hex}"],
+            "params": {
+              "name": {"type": "string", "max_len": 64, "pattern": "[A-Za-z0-9_][A-Za-z0-9._-]*"},
+              "hex": {"type": "string", "max_len": 7000, "pattern": "[0-9a-f]+"}
+            }
+          },
+          "get": {
+            "description": "Return one sealed save as hex, by id. Ciphertext only: the store holds no key.",
+            "argv": ["get", "--dir", ".", "--id", "{id}"],
+            "params": {"id": {"type": "string", "max_len": 64, "pattern": "[0-9a-f]{64}"}}
+          },
+          "list": {
+            "description": "List the sealed saves held: id, size, first name.",
+            "argv": ["list", "--dir", "."]
+          }
+        }
+      }
+    },
     "tui": {
       "cli": {
         "binary": "~/.local/bin/kannaka",
@@ -674,6 +700,9 @@
     "kannaka.swarm_send": "ask",
     "kannaka.compute_wake": "ask",
     "kannaka.compute_grant": "deny",
+    "saves.put": "allow",
+    "saves.get": "allow",
+    "saves.list": "allow",
     "quantum.quantum_devices": "allow",
     "quantum.quantum_random": "allow",
     "quantum.resonance_recall": "allow",

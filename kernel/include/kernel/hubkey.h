@@ -36,4 +36,15 @@ void hubkey_sign_request(const char *name, const uint8_t *msg, uint32_t len,
 int hubkey_verify_reply(const char *name, const uint8_t *msg, uint32_t len,
                         const uint8_t tag[HUBKEY_TAG_LEN]);
 
+/* ---- the save key (ADR-0034 slice 2) ----
+ * `save_key=<64 hex>` is the second secret a host can give the kernel: the key this machine's
+ * saves are sealed under before they leave it. Unlike the door key it must be the SAME on a
+ * later boot, or an old save cannot be opened. The kernel never hands it out. A citizen gets
+ *     HMAC-SHA256(save_key, "qos-save-v1\n" name)
+ * with its own process name inside, so two programs never hold the same key and neither
+ * holds the host's. Never logged. */
+void savekey_set(const char *hex);
+int savekey_present(void);
+void savekey_for(const char *name, uint8_t out[HUBKEY_TAG_LEN]);
+
 #endif /* KERNEL_HUBKEY_H */

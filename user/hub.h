@@ -22,8 +22,14 @@
 #include "sha256.h"
 
 #define HUB_PORT 7297
-#define HUB_BODY_MAX 1024  /* JSON arguments one call can carry */
-#define HUB_REPLY_MAX 6144 /* head + body the client will hold; the door caps a body at 4096 */
+/* Sizes. A program that moves more than a shell line (qsave) defines its own before including
+ * this header; the door's own caps are 8192 bytes each way (guest_door.py). */
+#ifndef HUB_BODY_MAX
+#define HUB_BODY_MAX 1024 /* JSON arguments one call can carry */
+#endif
+#ifndef HUB_REPLY_MAX
+#define HUB_REPLY_MAX 6144 /* head + body the client will hold; a door's default body cap is 2048 */
+#endif
 
 #define HUB_E_NOCAP (-1)   /* no network capability */
 #define HUB_E_EGRESS (-2)  /* refused by the egress grant (ADR-0030) */

@@ -143,7 +143,7 @@ OBJECTS = $(KERNEL_SOURCES:$(KERNEL_DIR)/src/%.c=$(BUILD_DIR)/%.o) \
 
 # Targets
 .PHONY: ci-isa-baseline
-.PHONY: all clean kernel run debug dump test test-list test-coverage ci-smoke ci-smoke-hub-guest ci-smoke-hub-guest-gate ci-smoke-rebirth-auth ci-smoke-mem256 ci-smoke-mem512 ci-smoke-sched ci-smoke-sched-load ci-smoke-disk ci-smoke-disk-virtio ci-smoke-disk-upgrade ci-smoke-net ci-smoke-http ci-smoke-net-virtio ci-smoke-httpd ci-smoke-quiet ci-smoke-resonant ci-smoke-qseed ci-smoke-swarm ci-smoke-mcp ci-smoke-mcp-gate ci-smoke-qsubmit ci-smoke-society ci-smoke-society-gate ci-smoke-society-agents ci-smoke-society-agents-gate ci-smoke-society3 ci-smoke-society3-gate ci-smoke-society4 ci-smoke-society4-gate ci-smoke-society-agents-n ci-smoke-society-agents-n-gate ci-smoke-iso ci-smoke-iso-uefi ci-smoke-kbd ci-smoke-noserial ci-smoke-screen swarm-pingpong qos-agent qos-agent-list qos-claude qos-claude-list ci-smoke-rng ci-smoke-net-nogrant ci-smoke-egress ci-smoke-egress-escape ci-smoke-net-e1000 ci-smoke-net-virtio-nofeat ci-smoke-http-big ci-smoke-net-virtio-tap ci-smoke-tcp-put ci-smoke-qsave qsave-check-test
+.PHONY: all clean kernel run debug dump test test-list test-coverage ci-smoke ci-smoke-hub-guest ci-smoke-hub-guest-gate ci-smoke-qsave-push ci-smoke-qsave-push-gate ci-smoke-rebirth-auth ci-smoke-mem256 ci-smoke-mem512 ci-smoke-sched ci-smoke-sched-load ci-smoke-disk ci-smoke-disk-virtio ci-smoke-disk-upgrade ci-smoke-net ci-smoke-http ci-smoke-net-virtio ci-smoke-httpd ci-smoke-quiet ci-smoke-resonant ci-smoke-qseed ci-smoke-swarm ci-smoke-mcp ci-smoke-mcp-gate ci-smoke-qsubmit ci-smoke-society ci-smoke-society-gate ci-smoke-society-agents ci-smoke-society-agents-gate ci-smoke-society3 ci-smoke-society3-gate ci-smoke-society4 ci-smoke-society4-gate ci-smoke-society-agents-n ci-smoke-society-agents-n-gate ci-smoke-iso ci-smoke-iso-uefi ci-smoke-kbd ci-smoke-noserial ci-smoke-screen swarm-pingpong qos-agent qos-agent-list qos-claude qos-claude-list ci-smoke-rng ci-smoke-net-nogrant ci-smoke-egress ci-smoke-egress-escape ci-smoke-net-e1000 ci-smoke-net-virtio-nofeat ci-smoke-http-big ci-smoke-net-virtio-tap ci-smoke-tcp-put ci-smoke-qsave qsave-check-test
 
 all: kernel
 
@@ -2865,6 +2865,19 @@ ci-smoke-hub-guest: kernel ci-smoke-hub-guest-gate
 ci-smoke-hub-guest-gate:
 	@echo "=== QuantumOS hub guest door Test (#297 slice 6) ==="
 	timeout -k 5 $(HUB_GUEST_GATE_TIMEOUT) python3 scripts/test_qos_hub_guest.py
+
+# Off-site saves, slice 2 (ADR-0034, #281): the kernel takes save_key= from the host,
+# /bin/qsave seals with a key derived for it and pushes the blob through the hub's keyed
+# door to the real saves connector; a later boot pulls and opens it. Three boots.
+# Revert-confirmed: a kernel that hands out the host key underived fails case a; a guest
+# that skips the content-address check fails case g.
+QSAVE_PUSH_GATE_TIMEOUT ?= 420s
+
+ci-smoke-qsave-push: kernel ci-smoke-qsave-push-gate
+
+ci-smoke-qsave-push-gate:
+	@echo "=== QuantumOS off-site save Test (ADR-0034 slice 2) ==="
+	timeout -k 5 $(QSAVE_PUSH_GATE_TIMEOUT) python3 scripts/test_qos_qsave_push.py
 
 # Rebirth fail-closed (#374): a watchdog-reborn fieldsyncd admits no peer frame
 # until swarm_svc answers it with the key or with "NOKEY". Rebuilds the user

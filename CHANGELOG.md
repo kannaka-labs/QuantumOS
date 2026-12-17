@@ -21,6 +21,8 @@ Full per-PR provenance: `git log` and the PR list on GitHub.
   the check also requires `NET: no network device found` and that no driver claims a NIC.
 
 ### Host tools
+- The hub's guest door returns a failed tool's own output to the guest (`HUB: failed` plus what
+  the tool said), and takes requests and replies up to 8192 bytes (was 4096).
 - `qos-hub` connectors in the example config: kannaka-hdl, kannaka-apps and the Hive's `buzz` CLI
   (#348), kannaka-lens (#349), kannaka-cannon's MCP server (#350), kannaka-crystal (#351),
   kannaka-dna (#353). HTTP servers can authenticate with the OAuth 2.1 `client_credentials` grant;
@@ -34,6 +36,12 @@ Full per-PR provenance: `git log` and the PR list on GitHub.
   marketplace (#352).
 
 ### Guest
+- Off-site saves, slice 2 (ADR-0034, #281). The host boots with `save_key=<64 hex>`; the kernel
+  keeps it and gives each citizen a key derived for its own name. `/bin/qsave push <path>` seals
+  and sends the blob through the hub's guest door; `pull <id>` brings it back and opens it. No
+  key is typed or logged. `tools/qos-hub/qos_saves.py` is the host store: sealed QSAV1 blobs
+  only, named by SHA-256, bounded, never overwritten. Syncing that directory to a bucket is
+  the host's step and is not built yet.
 - `/bin/kannaka` and qsh's `kannaka`: Kannaka's memory on the host, from inside the guest
   (#297). `status`, `recall`, `remember` and `tools` go through the hub's guest door to the
   Kannaka plugin's MCP server; the door sees the citizen `kannaka` and the hub's policy decides

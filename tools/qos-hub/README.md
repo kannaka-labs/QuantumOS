@@ -355,12 +355,51 @@ Tried once against the real plugin on a Windows desktop (hub in WSL2, the plugin
 under Windows node, 2026-12-17): `tools`, `status` and `recall` answered in 0.2 to 1.3 s, and
 `remember` was held as `guest:<name>/kannaka`. That is one run on one machine, not a rate.
 
-Limits: a reply is cut at `max_reply` (at most 4096 bytes), so a long recall shows its first
+Limits: a reply is cut at `max_reply` (default 2048; the kannaka client holds about 5600), so a long recall shows its first
 results only. Through `netrun` directly the text is at most five words, because SYS_SPAWN
 carries eight arguments; the program refuses a longer one instead of sending it cut. qsh's
 `kannaka` has no such limit (up to its 120-character line).
 
-Gate: `make ci-smoke-hub-guest` boots four guests against real doors.
+### Sealed saves, off the machine (`qos_saves.py`)
+
+`/bin/qsave push <path>` seals a file inside the guest and hands the blob to the hub;
+`/bin/qsave pull <id>` brings it back and opens it (ADR-0034 slice 2). The host side is the
+`saves` connector in the example config, a CLI with three tools:
+
+| tool | does | shipped policy |
+|---|---|---|
+| `saves.put` | keep one sealed save, named by its SHA-256; never overwrites | allow |
+| `saves.get` | return one sealed save as hex | allow |
+| `saves.list` | ids, sizes, first names | allow |
+
+`put` is allowed without asking because of what it cannot do: it takes only a well-formed
+QSAV1 blob, at most 8192 bytes, into a directory capped at 500 saves, and it cannot replace
+anything. Set it to `ask` if you would rather approve each save. `rm` exists on the command
+line for the host and is deliberately not a hub tool.
+
+```
+qemu ... -append "hub_key=$(cat ~/.qos/hub-door.key) save_key=$(cat ~/.qos/machine-7.savekey) egress=..."
+"guest": {..., "max_reply": 8192, "citizens": {"qsave": ["saves.put", "saves.get"]}}
+
+qsh> netrun /bin/qsave push /docs/hello.txt
+QSAVE: pushed 87298e58...            <- the id: keep it
+qsh> netrun /bin/qsave pull 87298e58...
+```
+
+- **The key.** `save_key=` stays in the kernel; `qsave` gets a key derived for its own name.
+  Pass the same value on a later boot or the save cannot be opened. Keep it somewhere the
+  bucket is not.
+- **The store holds no key** and sees ciphertext only. It cannot tell a good save from a
+  well-formed blob of noise; the guest's MAC check does that on the way back.
+- **Off-site is one more step, and it is yours.** The saves are files in the connector's
+  `cwd` (`~/.qos/saves-offsite`). Sync that directory to private object storage with the
+  credentials the host already has, for example `rclone sync ~/.qos/saves-offsite
+  remote:bucket/qos-saves`. Nothing here does that for you yet, and no bucket was used in
+  testing.
+- **Size.** One save is at most 3072 bytes of plaintext (ADR-0034 slice 1's cap).
+
+Gates: `make ci-smoke-hub-guest` boots four guests against real doors; `make
+ci-smoke-qsave-push` boots three for the save path.
 
 ## Trust boundary
 
