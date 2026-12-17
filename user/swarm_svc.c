@@ -57,6 +57,17 @@ static uint8_t session_key[SWARM_KEY_LEN];
 static int have_key = 0;
 /* The fieldsyncd pid the key was last successfully forwarded to (0 = never). */
 static long key_fwd_pid = 0;
+/* #374: a reborn fieldsyncd holds the wire until this bridge answers. With no
+ * key to forward, a bridge on its FIRST life answers "NOKEY": the host has
+ * admitted none, which is a fact about the node. A REBORN bridge has lost its
+ * cache and cannot know whether the node was keyed, so it answers nothing and
+ * fieldsyncd stays held until the host admits a key again. */
+static int bridge_reborn = 0;
+static long nokey_told_pid = 0; /* the fieldsyncd pid last told NOKEY (0 = never) */
+static int reborn_keyless_logged = 0;
+#ifdef QOS_FAULT_REBIRTH
+static uint64_t fault_exit_at = 0; /* TEST BUILDS ONLY: tick to exit at, 0 = unarmed */
+#endif
 
 /* COM2 receive accumulator for the inbound frame parser. */
 static uint8_t rxbuf[SWARM_HDR_LEN + SWARM_MAX_PAYLOAD + 1];
@@ -391,21 +402,39 @@ static int forward_key_to(long fs_pid) {
  * (the PS scan is a syscall + 2 KB text walk — not per-pass work). */
 static void key_reforward_step(void) {
     static uint64_t last_check;
-    if (!have_key) {
-        return;
-    }
     uint64_t now = (uint64_t)ticks();
     if (now - last_check < 200) { /* 10 ms ticks -> ~2 s */
         return;
     }
     last_check = now;
     long fs_pid = find_fieldsyncd_pid();
-    if (fs_pid != 0 && fs_pid != key_fwd_pid) {
-        if (forward_key_to(fs_pid)) {
-            logline("SWARM: swarm-plane key re-forwarded to reborn fieldsyncd");
+    if (fs_pid == 0) {
+        return;
+    }
+    if (have_key) {
+        if (fs_pid != key_fwd_pid) {
+            if (forward_key_to(fs_pid)) {
+                logline("SWARM: swarm-plane key re-forwarded to reborn fieldsyncd");
+            }
+            /* On failure: the declared cap may not be re-minted yet (fieldsyncd
+             * mid-restart) — the next 2 s pass retries; no log spam. */
         }
-        /* On failure: the declared cap may not be re-minted yet (fieldsyncd
-         * mid-restart) — the next 2 s pass retries; no log spam. */
+        return;
+    }
+    /* No key (#374). */
+    if (bridge_reborn) {
+        if (!reborn_keyless_logged) {
+            logline(
+                "SWARM: reborn without a key — fieldsyncd stays held until the host admits one");
+            reborn_keyless_logged = 1;
+        }
+        return;
+    }
+    if (fs_pid != nokey_told_pid) {
+        static const char nk[5] = {'N', 'O', 'K', 'E', 'Y'};
+        if (send_to(fs_pid, nk, sizeof(nk)) == 0) {
+            nokey_told_pid = fs_pid; /* quiet: this runs on every ordinary unkeyed boot */
+        }
     }
 }
 
@@ -543,8 +572,37 @@ static void handle_data(const uint8_t *payload, uint32_t len) {
         for (int i = 0; i < SWARM_KEY_LEN; i++) {
             session_key[i] = payload[1 + i];
         }
-        have_key = 1;
         long fs_pid = find_fieldsyncd_pid();
+#ifdef QOS_FAULT_REBIRTH
+        /* TEST BUILDS ONLY (make QOS_FAULT_REBIRTH=1): the first key byte picks
+         * a fault for the ci-smoke-rebirth-auth gate. Never compiled by default.
+         *   0xF1  keep the key; fieldsyncd dies in 3 s           (one rebirth)
+         *   0xF2  keep the key; this bridge dies in 1 s and
+         *         fieldsyncd in 7 s                              (both reborn)
+         *   0xF3  keep NO key; fieldsyncd dies in 1 s            (unkeyed rebirth) */
+        if (!bridge_reborn && payload[1] >= 0xF1 && payload[1] <= 0xF3 && fs_pid != 0) {
+            char die[5] = {'X', 'D', 'I', 'E', 0};
+            die[4] = (char)(payload[1] == 0xF1 ? 30 : payload[1] == 0xF2 ? 70 : 10);
+            if (payload[1] == 0xF3) {
+                for (int i = 0; i < SWARM_KEY_LEN; i++) {
+                    session_key[i] = 0;
+                }
+                send_to(fs_pid, die, sizeof(die));
+                logline("SWFAULT: test build — unkeyed fieldsyncd rebirth requested");
+                return;
+            }
+            have_key = 1;
+            forward_key_to(fs_pid);
+            send_to(fs_pid, die, sizeof(die));
+            if (payload[1] == 0xF2) {
+                fault_exit_at = (uint64_t)ticks() + 100;
+            }
+            logline("SWARM: swarm-plane key forwarded to fieldsyncd");
+            logline("SWFAULT: test build — rebirth fault armed");
+            return;
+        }
+#endif
+        have_key = 1;
         if (fs_pid == 0) {
             logline("SWARM: key admit failed — fieldsyncd not in PS");
             return; /* the main-loop watch (ADR-0023) retries once it appears */
@@ -682,6 +740,7 @@ static void hmac_selftest(void) {
 
 void _start(void) {
     long restarts = svc_restarts();
+    bridge_reborn = restarts > 0;
     if (restarts > 0) {
         logline("SWARM: bridge REBORN — re-attesting after watchdog restart");
     } else {
@@ -706,6 +765,12 @@ void _start(void) {
         poll_com2();
         qsub_poll_step();
         key_reforward_step();
+#ifdef QOS_FAULT_REBIRTH
+        if (fault_exit_at != 0 && (uint64_t)ticks() >= fault_exit_at) {
+            logline("SWFAULT: test build — bridge exiting on request");
+            exit_(0);
+        }
+#endif
         heartbeat();
         yield();
     }

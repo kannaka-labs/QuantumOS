@@ -84,6 +84,15 @@ ifdef SCHED_RESONANT
     CFLAGS += -DSCHED_RESONANT
 endif
 
+# Optional: rebirth fault injection for the ci-smoke-rebirth-auth gate (#374).
+# Off by default, and the default build carries none of it. With
+# `make QOS_FAULT_REBIRTH=1` a host-admitted key whose first byte is 0xF1..0xF3
+# makes fieldsyncd (and for 0xF2 swarm_svc) exit once, so a gate can force the
+# watchdog rebirths a real hang would cause. Never ship a build made this way.
+ifdef QOS_FAULT_REBIRTH
+    USER_FAULT_FLAGS = -DQOS_FAULT_REBIRTH
+endif
+
 # Source files
 # KERNEL_SOURCES captures all .c files in kernel/src/ (including process*.c)
 KERNEL_SOURCES = $(wildcard $(KERNEL_DIR)/src/*.c)
@@ -134,7 +143,7 @@ OBJECTS = $(KERNEL_SOURCES:$(KERNEL_DIR)/src/%.c=$(BUILD_DIR)/%.o) \
 
 # Targets
 .PHONY: ci-isa-baseline
-.PHONY: all clean kernel run debug dump test test-list test-coverage ci-smoke ci-smoke-mem256 ci-smoke-mem512 ci-smoke-sched ci-smoke-sched-load ci-smoke-disk ci-smoke-disk-virtio ci-smoke-disk-upgrade ci-smoke-net ci-smoke-http ci-smoke-net-virtio ci-smoke-httpd ci-smoke-quiet ci-smoke-resonant ci-smoke-qseed ci-smoke-swarm ci-smoke-mcp ci-smoke-mcp-gate ci-smoke-qsubmit ci-smoke-society ci-smoke-society-gate ci-smoke-society-agents ci-smoke-society-agents-gate ci-smoke-society3 ci-smoke-society3-gate ci-smoke-society4 ci-smoke-society4-gate ci-smoke-society-agents-n ci-smoke-society-agents-n-gate ci-smoke-iso ci-smoke-iso-uefi ci-smoke-kbd ci-smoke-noserial ci-smoke-screen swarm-pingpong qos-agent qos-agent-list qos-claude qos-claude-list ci-smoke-rng ci-smoke-net-nogrant ci-smoke-egress ci-smoke-egress-escape ci-smoke-net-e1000 ci-smoke-net-virtio-nofeat ci-smoke-http-big ci-smoke-net-virtio-tap ci-smoke-tcp-put ci-smoke-qsave qsave-check-test
+.PHONY: all clean kernel run debug dump test test-list test-coverage ci-smoke ci-smoke-rebirth-auth ci-smoke-mem256 ci-smoke-mem512 ci-smoke-sched ci-smoke-sched-load ci-smoke-disk ci-smoke-disk-virtio ci-smoke-disk-upgrade ci-smoke-net ci-smoke-http ci-smoke-net-virtio ci-smoke-httpd ci-smoke-quiet ci-smoke-resonant ci-smoke-qseed ci-smoke-swarm ci-smoke-mcp ci-smoke-mcp-gate ci-smoke-qsubmit ci-smoke-society ci-smoke-society-gate ci-smoke-society-agents ci-smoke-society-agents-gate ci-smoke-society3 ci-smoke-society3-gate ci-smoke-society4 ci-smoke-society4-gate ci-smoke-society-agents-n ci-smoke-society-agents-n-gate ci-smoke-iso ci-smoke-iso-uefi ci-smoke-kbd ci-smoke-noserial ci-smoke-screen swarm-pingpong qos-agent qos-agent-list qos-claude qos-claude-list ci-smoke-rng ci-smoke-net-nogrant ci-smoke-egress ci-smoke-egress-escape ci-smoke-net-e1000 ci-smoke-net-virtio-nofeat ci-smoke-http-big ci-smoke-net-virtio-tap ci-smoke-tcp-put ci-smoke-qsave qsave-check-test
 
 all: kernel
 
@@ -157,7 +166,7 @@ $(BUILD_DIR)/kernel.elf32: $(BUILD_DIR)/kernel.elf
 # Freestanding, no CRT, linked at USER_VBASE (0x40000000). Built with the
 # system/cross gcc as a normal ET_EXEC ELF64, then wrapped into a linkable
 # object so the kernel can carry it and the ELF loader can map it.
-USER_CFLAGS = -Wall -Wextra -Werror -nostdlib -ffreestanding -fno-pic -fno-pie \
+USER_CFLAGS = $(USER_FAULT_FLAGS) -Wall -Wextra -Werror -nostdlib -ffreestanding -fno-pic -fno-pie \
               -no-pie -static -mno-red-zone -mno-mmx -mno-sse -mno-sse2 \
               -march=x86-64 -mtune=generic \
               -fno-stack-protector -fno-asynchronous-unwind-tables -O2
@@ -2844,6 +2853,20 @@ ci-smoke-keyauth: kernel ci-smoke-keyauth-gate
 ci-smoke-keyauth-gate:
 	@echo "=== QuantumOS authenticated-FSYN Test (ADR-0019 B-frame-auth) ==="
 	timeout -k 5 $(KEYAUTH_GATE_TIMEOUT) python3 scripts/test_qos_keyauth.py
+
+# Rebirth fail-closed (#374): a watchdog-reborn fieldsyncd admits no peer frame
+# until swarm_svc answers it with the key or with "NOKEY". Rebuilds the user
+# citizens WITH QOS_FAULT_REBIRTH=1 (so a host-admitted key can force the
+# rebirths), runs three 2-VM cases, then cleans so a fault build never lingers
+# in build/. Revert-confirmed: without the hold in fieldsyncd.c, case 1 fails.
+REBIRTH_AUTH_GATE_TIMEOUT ?= 420s
+
+ci-smoke-rebirth-auth:
+	@echo "=== QuantumOS rebirth fail-closed Test (#374) ==="
+	@$(MAKE) -s clean
+	@$(MAKE) -s QOS_FAULT_REBIRTH=1 kernel
+	@timeout -k 5 $(REBIRTH_AUTH_GATE_TIMEOUT) python3 scripts/test_qos_rebirth_auth.py; rc=$$?; \
+		$(MAKE) -s clean; exit $$rc
 
 # Agent society (epic #131): boots TWO attested QuantumOS VMs coupled into one
 # holographic field and proves they synchronize (R_x >= 0.80 from a divergent

@@ -40,6 +40,15 @@ Full per-PR provenance: `git log` and the PR list on GitHub.
 - `qsh help` is printed from one table and `help <command>` gives per-command detail; `/etc/motd`
   and the browser demo stop describing `ghost` as dice (#358).
 
+### Security
+- A watchdog-reborn `fieldsyncd` no longer admits peer frames while it has no key (#374). It
+  holds the field-coupling wire until `swarm_svc` answers with the key or with `NOKEY`; a reborn
+  `swarm_svc` that lost its cache answers nothing, and the node stays held until the host admits
+  a key again. Before, a keyed node was open to keyless or spoofed peers for about 2 s after a
+  `fieldsyncd` rebirth, and indefinitely if `swarm_svc` had been reborn too. ADR-0023 amended;
+  gate `make ci-smoke-rebirth-auth`, which builds with `QOS_FAULT_REBIRTH=1` to force the
+  rebirths.
+
 ### Build and CI
 - The ISA is pinned to plain x86-64 and gated; clang-format is pinned to 21.1.8; CI runs on
   ubuntu-26.04 (#347, after #345/#346 found the 26.04 image reset the kernel at PMM init).
