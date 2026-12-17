@@ -424,7 +424,8 @@ static void key_reforward_step(void) {
     /* No key (#374). */
     if (bridge_reborn) {
         if (!reborn_keyless_logged) {
-            logline("SWARM: reborn without a key — fieldsyncd stays held until the host admits one");
+            logline(
+                "SWARM: reborn without a key — fieldsyncd stays held until the host admits one");
             reborn_keyless_logged = 1;
         }
         return;
