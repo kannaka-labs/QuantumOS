@@ -34,6 +34,12 @@ Full per-PR provenance: `git log` and the PR list on GitHub.
   marketplace (#352).
 
 ### Guest
+- `hub [@ip[:port]] tools | <tool> [json]` in qsh asks the host's hub to run a tool (#297 slice
+  6, ADR-0027 amended). The kernel's egress grant decides whether the hub's guest door can be
+  reached; the door's allow-list (empty by default) and the hub policy decide the rest. An `ask`
+  is stored for the person as `guest:<name>` and its result never returns to the guest. Host
+  side: `tools/qos-hub/guest_door.py`, an optional `"guest"` entry in the hub config. Gate
+  `make ci-smoke-hub-guest`. `QosVM.boot` takes `egress=` for a narrow grant or none.
 - Rust citizens: a cargo workspace with a `GlobalAlloc` over libq's arena, `rfieldd` (a Rust
   service with a field grant) and `rkannaka`, which replays `/etc/kannaka.session` over the kernel
   field at boot (#343, #340).

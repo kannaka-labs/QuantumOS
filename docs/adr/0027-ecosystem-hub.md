@@ -77,3 +77,27 @@ agent** runs the stored call with `hub_call_approved`, exactly as for its own as
 is told only the approval id and never receives the result; `hub_call_approved`, `hub_ledger`
 and `hub_tools` are not reachable over NATS. `identity` on this path is a claim the NATS
 server's subject permissions must back, not something the hub authenticates.
+
+## Amendment 2026-12-17: from inside the guest (slice 6, #297)
+
+Slices 1 to 5 put the hub in front of the person's AI and the swarm. The guest itself could
+not ask for anything. Slice 6 adds that direction: `hub <tool> [json]` in qsh asks the host's
+hub to run a tool, through a **guest door** (`tools/qos-hub/guest_door.py`).
+
+- **Transport: the guest's own TCP stack**, so the first gate is the kernel's egress grant
+  (ADR-0030). COM2 and the vsock shell were the alternatives; both are owned by other host
+  processes (the attested bridge, the console), and neither is gated by the grant. With
+  `egress=...allow=10.0.2.2:<port>/tcp` and nothing else, the hub is the guest's only way
+  out, and that is the property worth having.
+- **Same gates as the swarm.** The door runs the NATS channel's code path: rate limit, a
+  door allow-list that is empty by default, then the hub policy and the ledger. An `ask` is
+  stored with origin `guest:<name>`; the guest learns the approval id and never the result.
+  Decision 4 stands: tools are still adapted, not ported. The guest asks; the host runs.
+- **What it does not do.** The door does not authenticate the guest (it trusts the loopback
+  port), speaks plain HTTP/1.0, and is reachable only from qsh, not from other citizens. The
+  README says so. An authenticated door (a per-boot secret the host gives the kernel, as
+  `egress_key` does) and a `SYS_`-level client for citizens are later slices, if wanted.
+
+Gate: `make ci-smoke-hub-guest`, a real boot against the real door with a recording fake
+downstream. Revert-confirmed: without the allow-list check, a tool the door does not list
+runs, and case c fails.

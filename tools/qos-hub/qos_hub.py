@@ -268,7 +268,7 @@ class Hub:
         return {"ok": not r.isError, "result": parsed if parsed is not None else body}
 
     async def call(self, tool: str, arguments: dict, origin: str = "agent") -> dict:
-        """`origin` names who is asking ("agent", or "nats:<identity>" from the command channel);
+        """`origin` names who is asking ("agent", "nats:<identity>" from the command channel, or "guest:<name>" from the guest door);
         it is recorded on an approval and in the ledger, and changes no decision."""
         if tool == "hub_tools":
             return {"ok": True, "tools": self.catalog()}
@@ -527,6 +527,14 @@ async def serve(config: dict, db: str) -> None:
             channel = CommandChannel(hub, config["nats"])
             await channel.start()             # a bad config or a missing nats-py stops the hub, loudly
             channels.append(channel)
+        if config.get("guest"):               # a citizen inside the guest, through this same policy (slice 6)
+            try:
+                from .guest_door import GuestDoor
+            except ImportError:
+                from guest_door import GuestDoor
+            door = GuestDoor(hub, config["guest"])
+            await door.start()                # a bad config or a taken port stops the hub, loudly
+            channels.append(door)
         server = Server("quantumos-hub")
 
         @server.list_tools()
@@ -589,6 +597,9 @@ def main(argv=None) -> int:
                     if item["origin"].startswith("nats:"):
                         print(f"This call was asked for over NATS by {item['origin'][5:]!r}. Your own agent runs it "
                               "(hub_call_approved); the peer only learns the approval id, never the result.")
+                    if item["origin"].startswith("guest:"):
+                        print(f"This call was asked for from inside the guest {item['origin'][6:]!r}. Your own agent "
+                              "runs it (hub_call_approved); the guest only learns the approval id, never the result.")
             print(json.dumps(led.decide(a.approval, getpass.getpass("approver key: "), deny=a.deny)))
     except pb.Refused as e:
         print(f"refused: {e}", file=sys.stderr)

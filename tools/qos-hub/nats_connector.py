@@ -136,8 +136,9 @@ class RefusalLog:
 
     WINDOW_S = 60
 
-    def __init__(self, event, clock=time.monotonic):
+    def __init__(self, event, clock=time.monotonic, kind: str = "nats"):
         self.event, self.clock = event, clock
+        self.cmd_event, self.sum_event = f"hub_{kind}_cmd", f"hub_{kind}_refusals"
         self.windows: dict[str, dict] = {}
 
     def refuse(self, kind: str, identity: str | None = None, cmd: str | None = None, **extra) -> None:
@@ -148,7 +149,7 @@ class RefusalLog:
             w = None
         if w is None:
             self.windows[kind] = {"start": now, "count": 1, "identities": {identity}}
-            self.event("hub_nats_cmd", identity=identity, cmd=cmd, outcome=kind, **extra)
+            self.event(self.cmd_event, identity=identity, cmd=cmd, outcome=kind, **extra)
             return
         w["count"] += 1
         if len(w["identities"]) < 64:
@@ -156,7 +157,7 @@ class RefusalLog:
 
     def _flush(self, kind: str, w: dict) -> None:
         if w["count"] > 1:                    # the first one was written in full already
-            self.event("hub_nats_refusals", outcome=kind, count=w["count"], identities=len(w["identities"]),
+            self.event(self.sum_event, outcome=kind, count=w["count"], identities=len(w["identities"]),
                        window_s=self.WINDOW_S)
         self.windows.pop(kind, None)
 
@@ -182,7 +183,13 @@ def peek_id(data: bytes):
 
 class CommandChannel:
     """Answers requests on KAX.qos.<name>.cmd. `hub` is a qos_hub.Hub; `connect` is the NATS
-    connect coroutine (nats.connect), injectable so tests need no server and no nats-py."""
+    connect coroutine (nats.connect), injectable so tests need no server and no nats-py.
+
+    The gates in handle() do not depend on NATS. KIND names the transport in ledger events
+    (hub_<KIND>_cmd) and in an approval's origin (<KIND>:<identity>); the guest door
+    (guest_door.py) is a second transport over the same gates."""
+
+    KIND = "nats"
 
     def __init__(self, hub, cfg: dict, connect=None, clock=time.monotonic, wall=time.time):
         self.hub = hub
@@ -286,7 +293,7 @@ class CommandChannel:
             log.warning("reply failed: %s", type(e).__name__)
 
     def _ledger(self, identity, cmd, outcome, **extra) -> None:
-        self.hub.ledger.event("hub_nats_cmd", identity=identity, cmd=cmd, outcome=outcome, **extra)
+        self.hub.ledger.event(f"hub_{self.KIND}_cmd", identity=identity, cmd=cmd, outcome=outcome, **extra)
 
     def _refuse(self, rid, identity, cmd, code: str, message: str, dry: bool = False, **extra) -> dict:
         self.refusals.refuse(code, identity, cmd, **extra)
@@ -350,7 +357,7 @@ class CommandChannel:
             return self._plan(rid, identity, cmd, args, policy)
 
         self._ledger(identity, cmd, "forwarded", policy=policy)
-        res = await self.hub.call(cmd, args, origin=f"nats:{identity}")   # the hub's own gate: deny / ask / allow
+        res = await self.hub.call(cmd, args, origin=f"{self.KIND}:{identity}")   # the hub's own gate: deny / ask / allow
         if res.get("ok"):
             self._ledger(identity, cmd, "ok")
             return reply(rid, True, res.get("result"))

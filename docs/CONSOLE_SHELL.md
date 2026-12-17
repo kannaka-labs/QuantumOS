@@ -111,7 +111,7 @@ dispatcher):
 | quantum | `qrand`, `qseed`, `qpu run\|real <bell\|ghz3\|grover3> [shots]`, `qpu job <id>` |
 | programs | `run <path> [args...]` (`ls /bin` lists what is installed) |
 | files | `ls [path]`, `cat <path>`, `write <path> <text>`, `rm <path>`, `sync` |
-| net | `http <host> [port]`, `tcpput <ip> <port> <bytes>`, `nslookup <host>`, `udping <host>`, `net2 <peer-ip>`, `egress` |
+| net | `http <host> [port]`, `tcpput <ip> <port> <bytes>`, `nslookup <host>`, `udping <host>`, `net2 <peer-ip>`, `egress`, `hub [@ip[:port]] tools\|<tool> [json]` |
 | system | `ps`, `sched`, `manifest`, `audit`, `free`, `uptime`, `date`, `pid`, `echo <text>` |
 | shell | `clear`, `help [command]`, `exit` |
 
