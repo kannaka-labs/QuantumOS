@@ -13,7 +13,7 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 import qos_hub as hub  # noqa: E402
 import provider_broker as pb  # noqa: E402
-from guest_door import GuestDoor, MAX_BODY  # noqa: E402
+from guest_door import GuestDoor, MAX_BODY, reply_tag, request_tag  # noqa: E402
 from nats_connector import ConfigError  # noqa: E402
 
 
@@ -106,7 +106,7 @@ def test_the_allow_list_is_empty_by_default(tmp_path):
     door, _h, k, _led = make(tmp_path, allow=[])
     (s1, b1), (s2, b2) = run(door, post("k.status"), b"GET /v1/tools HTTP/1.0\r\n\r\n")
     assert s1 == 403 and b1.startswith("HUB: not_allowed\n") and k.calls == []
-    assert s2 == 200 and "allows no tool" in b2
+    assert s2 == 200 and "allows you no tool" in b2
 
 
 def test_ask_is_stored_for_the_person_with_the_guest_as_origin_and_no_result_comes_back(tmp_path):
@@ -197,3 +197,178 @@ def test_listening_is_in_the_ledger(tmp_path):
     run(door)
     [e] = events(led, "hub_guest_listening")
     assert e["name"] == "qos-dev" and e["bind"] == "127.0.0.1" and e["allow"] == 5
+
+
+# ---- the keyed door ----
+KEY = bytes(range(32))
+
+
+def keyed(tmp_path, **guest):
+    kf = tmp_path / "door.key"
+    kf.write_text(KEY.hex() + "\n")
+    return make(tmp_path, key_file=str(kf), **guest)
+
+
+async def nonce_of(door) -> str:
+    status, body = await http(door, b"GET /v1/nonce HTTP/1.0\r\n\r\n")
+    assert status == 200 and body.startswith("HUB: ok\n")
+    return body.split("\n")[1]
+
+
+def signed(method, path, nonce, body=b"", citizen="qsh", key=KEY, tag=None) -> bytes:
+    tag = tag or request_tag(key, citizen, nonce, method, path, body)
+    return (f"{method} {path} HTTP/1.0\r\nContent-Length: {len(body)}\r\nX-Hub-Citizen: {citizen}\r\n"
+            f"X-Hub-Nonce: {nonce}\r\nX-Hub-Tag: {tag}\r\n\r\n").encode() + body
+
+
+async def raw(door, data: bytes) -> tuple[int, dict, bytes]:
+    r, w = await asyncio.open_connection("127.0.0.1", door.port)
+    w.write(data)
+    await w.drain()
+    got = await r.read()
+    w.close()
+    head, _, body = got.partition(b"\r\n\r\n")
+    lines = head.decode().split("\r\n")
+    return int(lines[0].split(" ")[1]), dict(l.split(": ", 1) for l in lines[1:]), body
+
+
+def session(door, fn):
+    async def go():
+        await door.start()
+        try:
+            return await fn()
+        finally:
+            await door.stop()
+    return asyncio.run(go())
+
+
+def test_a_signed_request_runs_as_the_citizen_and_the_reply_is_signed(tmp_path):
+    door, _h, k, led = keyed(tmp_path)
+
+    async def go():
+        n = await nonce_of(door)
+        return n, await raw(door, signed("POST", "/v1/call/k.status", n, b'{"q": 1}'))
+    n, (status, headers, body) = session(door, go)
+    assert status == 200 and body.startswith(b"HUB: ok\n") and k.calls == [("status", {"q": 1})]
+    assert headers["X-Hub-Tag"] == reply_tag(KEY, "qsh", n, body)
+    assert {e["identity"] for e in events(led)} == {"qos-dev/qsh"}
+
+
+def test_an_ask_from_a_citizen_names_the_citizen_in_the_origin(tmp_path):
+    door, _h, _k, led = keyed(tmp_path)
+
+    async def go():
+        return await raw(door, signed("POST", "/v1/call/k.send", await nonce_of(door), b"{}", citizen="rkannaka"))
+    status, _headers, _body = session(door, go)
+    assert status == 202
+    assert led.pending()[0]["origin"] == "guest:qos-dev/rkannaka"
+
+
+def test_unsigned_wrong_key_and_tampered_requests_reach_no_gate(tmp_path):
+    door, _h, k, led = keyed(tmp_path)
+
+    async def go():
+        out = []
+        out.append(await raw(door, post("k.status")))                                        # no tag at all
+        n = await nonce_of(door)
+        out.append(await raw(door, signed("POST", "/v1/call/k.status", n, key=b"x" * 32)))  # wrong key
+        n = await nonce_of(door)
+        out.append(await raw(door, signed("POST", "/v1/call/k.status", n, b'{"a": 1}',
+                                          tag=request_tag(KEY, "qsh", n, "POST", "/v1/call/k.status", b"{}"))))  # body changed
+        n = await nonce_of(door)
+        out.append(await raw(door, signed("POST", "/v1/call/k.send", n,
+                                          tag=request_tag(KEY, "qsh", n, "POST", "/v1/call/k.status", b""))))   # tool changed
+        n = await nonce_of(door)
+        out.append(await raw(door, signed("POST", "/v1/call/k.status", n, citizen="agentd",
+                                          tag=request_tag(KEY, "qsh", n, "POST", "/v1/call/k.status", b""))))   # citizen changed
+        out.append(await raw(door, signed("POST", "/v1/call/k.status", "0" * 32)))           # a nonce never issued
+        return out
+    out = session(door, go)
+    assert [s for s, _h2, _b in out] == [401] * 6
+    assert all(b.startswith(b"HUB: unauthenticated\n") and "X-Hub-Tag" not in h2 for _s, h2, b in out)
+    assert k.calls == [] and led.pending() == []
+    assert events(led) and all(e["outcome"] == "unauthenticated" for e in events(led))
+
+
+def test_a_nonce_works_once(tmp_path):
+    door, _h, k, _led = keyed(tmp_path)
+
+    async def go():
+        n = await nonce_of(door)
+        req = signed("POST", "/v1/call/k.status", n)
+        return await raw(door, req), await raw(door, req)                # the same bytes, replayed
+    (s1, _h1, _b1), (s2, _h2, b2) = session(door, go)
+    assert s1 == 200 and s2 == 401 and b2.startswith(b"HUB: unauthenticated\n") and len(k.calls) == 1
+
+
+def test_a_nonce_expires_and_a_spent_wrong_tag_burns_it(tmp_path):
+    door, _h, k, _led = keyed(tmp_path)
+    t = [1000.0]
+    door.mono = lambda: t[0]
+
+    async def go():
+        n = await nonce_of(door)
+        t[0] += 31
+        late = await raw(door, signed("POST", "/v1/call/k.status", n))
+        n = await nonce_of(door)
+        await raw(door, signed("POST", "/v1/call/k.status", n, key=b"x" * 32))
+        burned = await raw(door, signed("POST", "/v1/call/k.status", n))
+        return late, burned
+    late, burned = session(door, go)
+    assert late[0] == 401 and burned[0] == 401 and k.calls == []
+
+
+def test_outstanding_nonces_are_bounded(tmp_path):
+    door, _h, _k, _led = keyed(tmp_path)
+
+    async def go():
+        first = await nonce_of(door)
+        for _ in range(64):
+            await nonce_of(door)
+        return await raw(door, signed("POST", "/v1/call/k.status", first))
+    status, _h2, _b = session(door, go)
+    assert status == 401 and len(door.nonces) <= 64
+
+
+def test_citizens_each_get_their_own_allow_list(tmp_path):
+    door, _h, k, _led = keyed(tmp_path, citizens={"qsh": ["k.status"], "rkannaka": ["k.recall"]})
+
+    async def go():
+        out = []
+        for citizen, tool in (("qsh", "k.status"), ("qsh", "k.recall"), ("rkannaka", "k.recall"),
+                              ("rkannaka", "k.status"), ("stranger", "k.status")):
+            out.append((await raw(door, signed("POST", f"/v1/call/{tool}", await nonce_of(door), citizen=citizen)))[0])
+        listing = await raw(door, signed("GET", "/v1/tools", await nonce_of(door), citizen="rkannaka"))
+        return out, listing
+    out, (_s, _h2, listing) = session(door, go)
+    assert out == [200, 403, 200, 403, 403]
+    assert [c[0] for c in k.calls] == ["status", "recall"]
+    assert b"k.recall\tallow" in listing and b"k.status" not in listing
+
+
+def test_keyed_config_is_checked(tmp_path):
+    led = hub.HubLedger(str(tmp_path / "pb.db"))
+    h = hub.Hub({}, hub.Policy({}), led)
+    short = tmp_path / "short.key"
+    short.write_text("abcd")
+    good = tmp_path / "good.key"
+    good.write_text(KEY.hex())
+    for bad in ({"key_file": str(tmp_path / "missing.key")}, {"key_file": str(short)},
+                {"citizens": {"qsh": ["k.*"]}},                                   # citizens without a key
+                {"key_file": str(good), "citizens": {"bad name": ["k.*"]}},
+                {"key_file": str(good), "citizens": {"qsh": ["hub_*"]}},
+                {"key_file": str(good), "name": "x" * 33},
+                {"max_reply": 5000}):
+        with pytest.raises(ConfigError):
+            GuestDoor(h, {"name": "ok", "port": 1, **bad})
+
+
+def test_the_key_is_in_no_ledger_row_and_no_error(tmp_path):
+    door, _h, _k, led = keyed(tmp_path)
+
+    async def go():
+        await raw(door, post("k.status"))
+        await raw(door, signed("POST", "/v1/call/k.status", await nonce_of(door)))
+    session(door, go)
+    blob = json.dumps(led.broker.ledger(limit=500))
+    assert KEY.hex() not in blob

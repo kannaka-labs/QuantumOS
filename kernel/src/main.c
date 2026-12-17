@@ -1,5 +1,6 @@
 #include <kernel/types.h>
 #include <kernel/egress.h>
+#include <kernel/hubkey.h>
 #include <kernel/boot.h>
 #include <kernel/memory.h>
 #include <kernel/interrupts.h>
@@ -1058,6 +1059,14 @@ static void parse_boot_cmdline(uint32_t info_addr) {
     static char egress_key_hex[32];
     if (cmdline_get_value(cmd, "egress_key=", egress_key_hex, (int)sizeof(egress_key_hex))) {
         egress_set_key(egress_key_hex);
+    }
+    /* #297: the key this boot shares with the host hub's guest door. Never logged. */
+    static char hub_key_hex[80];
+    if (cmdline_get_value(cmd, "hub_key=", hub_key_hex, (int)sizeof(hub_key_hex))) {
+        hubkey_set(hub_key_hex);
+        for (unsigned i = 0; i < sizeof(hub_key_hex); i++) {
+            hub_key_hex[i] = 0;
+        }
     }
     /* Parse the (possibly comma-separated) peer= list directly — do NOT gate on
      * cmdline_get_ipv4, which hard-rejects the ',' in a multi-peer list. */

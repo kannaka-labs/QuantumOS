@@ -47,6 +47,13 @@ Full per-PR provenance: `git log` and the PR list on GitHub.
   and the browser demo stop describing `ghost` as dice (#358).
 
 ### Security
+- The hub's guest door can require a key (#297, ADR-0027 amendment 2). The host boots the guest
+  with `hub_key=<64 hex>`; the kernel MACs each hub request for a citizen that holds the network
+  capability and binds that citizen's process name into the MAC (`SYSINFO_HUBAUTH`), so the key
+  never enters ring 3 and the door records `guest:<name>/<citizen>`. Requests are fresh by a
+  single-use nonce, replies are MACed and checked by the kernel, and a keyed guest refuses an
+  unkeyed door. `"key_file"` and per-citizen `"citizens"` allow-lists in the hub config.
+  `user/hub.h` is the client for any networked citizen; qsh's `hub` uses it.
 - A watchdog-reborn `fieldsyncd` no longer admits peer frames while it has no key (#374). It
   holds the field-coupling wire until `swarm_svc` answers with the key or with `NOKEY`; a reborn
   `swarm_svc` that lost its cache answers nothing, and the node stays held until the host admits

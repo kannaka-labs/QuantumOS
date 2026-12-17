@@ -95,6 +95,10 @@
 #define SYSINFO_SCHED                                                                              \
     6 /* ADR-0022: scheduler baseline line (switches/preempt/ticks/maxgap/spread/runnable) */
 
+/* #297: the kernel MACs a hub-door request / checks a reply MAC with the host's hub_key= and
+ * binds the caller's process name in. See kernel/include/kernel/syscall.h; user/hub.h wraps it. */
+#define SYSINFO_HUBAUTH 7
+
 static inline long usys0(long n) {
     long r;
     __asm__ volatile("int $0x80" : "=a"(r) : "a"(n) : "memory");

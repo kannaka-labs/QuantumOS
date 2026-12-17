@@ -16,11 +16,21 @@ VM 1 boots with an egress grant that names ONLY the door (10.0.2.2:<port>/tcp):
   e. a `deny` tool: denied, never runs
   f. the same hub command aimed at another port: refused by the kernel's egress grant
   g. the ledger holds a hub_guest_cmd row for each of b-e, under the door's name
+  h. this guest has no hub_key: a KEYED door answers it `unauthenticated`
 VM 2 boots with NO grant: `hub tools` is refused by the egress grant, and the door never
   sees a connection.
+VM 3 boots with `hub_key=` matching a keyed door (the key never enters ring 3: the kernel
+  MACs each request and binds the citizen's name in):
+  i. `hub tools` and a call succeed; the ledger records the caller as <name>/qsh
+  j. the same guest refuses an UNKEYED door (it could not authenticate that door's answers)
+  k. a fake door that hands out a nonce and answers with a made-up tag: the guest prints
+     nothing it sent and says the reply failed authentication
+VM 4 boots with a DIFFERENT hub_key: the keyed door refuses it, nothing runs, and the guest
+  reports that the reply was not authenticated.
 
 Revert-confirm: remove the allow-list check in nats_connector.py's _handle and case c fails
-(the downstream is called).
+(the downstream is called). Make guest_door.authenticate accept any tag and VM 4 fails (the
+wrong-key guest's call runs).
 
 Run: make ci-smoke-hub-guest
 """
@@ -28,6 +38,7 @@ import asyncio
 import json
 import os
 import re
+import socket
 import sys
 import tempfile
 import threading
@@ -64,7 +75,8 @@ class Downstream:
 class DoorThread:
     """The hub and its door on their own event loop (the ledger's sqlite handle stays on it)."""
 
-    def __init__(self, db):
+    def __init__(self, db, key_file=None):
+        self.key_file = key_file
         self.loop = asyncio.new_event_loop()
         self.ready = threading.Event()
         self.conns = 0
@@ -86,8 +98,10 @@ class DoorThread:
         self.hub = hub.Hub({"fake": self.down}, hub.Policy(
             {"fake.echo": "allow", "fake.secret": "allow", "fake.send": "ask", "fake.grant": "deny"}), self.led)
         await self.hub.refresh()
-        self.door = GuestDoor(self.hub, {"name": NAME, "port": 0,
-                                         "allow": ["fake.echo", "fake.send", "fake.grant"]})
+        cfg = {"name": NAME, "port": 0, "allow": ["fake.echo", "fake.send", "fake.grant"]}
+        if self.key_file:
+            cfg["key_file"] = self.key_file
+        self.door = GuestDoor(self.hub, cfg)
         inner = self.door._client
 
         async def counted(reader, writer):
@@ -104,6 +118,48 @@ class DoorThread:
     def stop(self):
         asyncio.run_coroutine_threadsafe(self.door.stop(), self.loop).result(10)
         self.loop.call_soon_threadsafe(self.loop.stop)
+
+
+class ForgingDoor:
+    """Not the hub: hands out a nonce like a keyed door, then answers anything with a made-up
+    tag. What another process squatting on the door's port could do."""
+
+    SECRET = "forged-result-do-not-print"
+
+    def __init__(self):
+        self.sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        self.sock.bind(("127.0.0.1", 0))
+        self.sock.listen(8)
+        self.port = self.sock.getsockname()[1]
+        self.served = 0
+        threading.Thread(target=self._run, daemon=True).start()
+
+    def _run(self):
+        while True:
+            try:
+                c, _ = self.sock.accept()
+            except OSError:
+                return
+            try:
+                c.settimeout(5)
+                head = b""
+                while b"\r\n\r\n" not in head:
+                    chunk = c.recv(2048)
+                    if not chunk:
+                        break
+                    head += chunk
+                if head.startswith(b"GET /v1/nonce"):
+                    body = b"HUB: ok\n" + b"ab" * 16 + b"\n"
+                    c.sendall(b"HTTP/1.0 200 OK\r\nContent-Length: %d\r\n\r\n" % len(body) + body)
+                else:
+                    body = b"HUB: ok\n" + self.SECRET.encode() + b"\n"
+                    c.sendall(b"HTTP/1.0 200 OK\r\nContent-Length: %d\r\nX-Hub-Tag: " % len(body)
+                              + b"cd" * 32 + b"\r\n\r\n" + body)
+                    self.served += 1
+            except OSError:
+                pass
+            finally:
+                c.close()
 
 
 def fail(msg, text=""):
@@ -127,13 +183,22 @@ def main():
     tmp = tempfile.mkdtemp(prefix="qos-hub-guest-")
     d = DoorThread(os.path.join(tmp, "pb.db"))
     port = d.door.port
-    other = port + 1 if port < 65535 else port - 1
-    print(f"hub door on 127.0.0.1:{port} (the guest's 10.0.2.2:{port})")
+    key = os.urandom(32).hex()
+    key_file = os.path.join(tmp, "door.key")
+    with open(key_file, "w") as f:
+        f.write(key + "\n")
+    os.chmod(key_file, 0o600)
+    dk = DoorThread(os.path.join(tmp, "pb-keyed.db"), key_file=key_file)
+    kport = dk.door.port
+    forger = ForgingDoor()
+    other = next(p for p in range(20000, 20010) if p not in (port, kport, forger.port))
+    print(f"hub doors on 127.0.0.1: {port} (unkeyed), {kport} (keyed), {forger.port} (a forger)")
 
     # ---- VM 1: the grant names only the door ----
     vm = QosVM()
     try:
-        vm.boot(timeout=45, egress=f"egress=ttl=600;bytes=4194304;allow=10.0.2.2:{port}/tcp;listen=")
+        vm.boot(timeout=45, egress=f"egress=ttl=600;bytes=4194304;allow=10.0.2.2:{port}/tcp,"
+                                   f"10.0.2.2:{kport}/tcp;listen=")
         vm.await_network(20)       # raises if the grant did not bring the stack up
 
         t = hub_cmd(vm, port, "tools")
@@ -198,6 +263,11 @@ def main():
         if got != want or any(e["identity"] != NAME for e in rows):
             fail(f"g: the ledger does not hold the guest's calls as expected: {got}")
         print("OK: g — the ledger holds every call under the door's name")
+
+        t = hub_cmd(vm, kport, "fake.echo {}")
+        if not has_line(t, r"^HUB: unauthenticated$") or dk.ask(lambda: list(dk.down.calls)):
+            fail("h: a guest without a key was not refused by the keyed door", t)
+        print("OK: h — no hub_key in the guest: the keyed door answers unauthenticated")
     finally:
         vm.shutdown()
 
@@ -214,7 +284,68 @@ def main():
         print("OK: VM 2 — no grant: the guest cannot reach the door at all")
     finally:
         vm2.shutdown()
+    # ---- VM 3: the guest is booted with the keyed door's key ----
+    grant3 = (f"egress=ttl=600;bytes=4194304;allow=10.0.2.2:{kport}/tcp,10.0.2.2:{port}/tcp,"
+              f"10.0.2.2:{forger.port}/tcp;listen=")
+    vm3 = QosVM()
+    try:
+        vm3.boot(timeout=45, egress=grant3, append_extra=f"hub_key={key}")
+        vm3.await_network(20)
+        log = vm3._log_text()
+        if "HUB: door key set" not in log:
+            fail("VM 3: the kernel did not take hub_key= from the command line", log[-800:])
+        if key in log:
+            fail("VM 3: the key is in the guest's console log")
+
+        t = hub_cmd(vm3, kport, "tools")
+        if not (has_line(t, r"^HUB: ok$") and has_line(t, r"^fake\.echo\tallow$")):
+            fail("i: the keyed guest could not list the keyed door's tools", t)
+        t = hub_cmd(vm3, kport, 'fake.echo {"say": "tide"}')
+        calls = dk.ask(lambda: list(dk.down.calls))
+        if not (has_line(t, r"^HUB: ok$") and '"say": "tide"' in t) or calls != [("echo", {"say": "tide"})]:
+            fail(f"i: the keyed guest's signed call did not run exactly once: {calls}", t)
+        rows = dk.ask(lambda: [e for e in dk.led.broker.ledger(limit=500)["events"]
+                               if e["event"] == "hub_guest_cmd" and e.get("outcome") == "ok"])
+        if [e["identity"] for e in rows] != [f"{NAME}/qsh"]:
+            fail(f"i: the ledger does not name the citizen the kernel vouched for: {rows}")
+        print(f"OK: i — signed by the kernel: the call ran and is recorded as {NAME}/qsh")
+
+        before = d.ask(lambda: len(d.down.calls))
+        t = hub_cmd(vm3, port, 'fake.echo {"say": "x"}')
+        if "refusing an unauthenticated door" not in t or d.ask(lambda: len(d.down.calls)) != before:
+            fail("j: a keyed guest used an unkeyed door", t)
+        print("OK: j — a keyed guest refuses a door that has no key")
+
+        t = hub_cmd(vm3, forger.port, "fake.echo {}")
+        if forger.served < 1:
+            fail("k: the forging door was never asked (the case proved nothing)", t)
+        if "the reply failed authentication" not in t or ForgingDoor.SECRET in t:
+            fail("k: a reply with a made-up tag was accepted or shown", t)
+        print("OK: k — a reply without the door's MAC is refused and never shown")
+    finally:
+        vm3.shutdown()
+
+    # ---- VM 4: a guest with a different key ----
+    vm4 = QosVM()
+    try:
+        vm4.boot(timeout=45, egress=grant3, append_extra="hub_key=" + os.urandom(32).hex())
+        vm4.await_network(20)
+        calls_before = dk.ask(lambda: len(dk.down.calls))
+        t = hub_cmd(vm4, kport, 'fake.echo {"say": "intruder"}')
+        if dk.ask(lambda: len(dk.down.calls)) != calls_before:
+            fail("VM 4: a guest with the WRONG key had its call run", t)
+        if "the reply failed authentication" not in t or "intruder" in t.split("\n", 1)[1]:
+            fail("VM 4: the wrong-key guest did not see an authentication failure", t)
+        refused = dk.ask(lambda: [e for e in dk.led.broker.ledger(limit=500)["events"]
+                                  if e.get("outcome") == "unauthenticated"])
+        if not refused:
+            fail("VM 4: the keyed door's ledger has no unauthenticated refusal")
+        print("OK: VM 4 — a different hub_key: refused at the door, nothing ran")
+    finally:
+        vm4.shutdown()
+
     d.stop()
+    dk.stop()
     print("=== hub guest door gate PASSED — the guest's one way out is the hub's policy ===")
 
 

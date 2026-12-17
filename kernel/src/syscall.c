@@ -29,6 +29,7 @@
 #include <kernel/console.h>
 #include <kernel/virtio_vsock.h>
 #include <kernel/egress.h>
+#include <kernel/hubkey.h>
 #include <kernel/vga.h>
 #include <kernel/initrd.h>
 #include <kernel/ramfs.h>
@@ -540,13 +541,82 @@ static size_t fmt_str(char *buf, size_t o, size_t max, const char *s) {
     return o;
 }
 
+/* SYSINFO_HUBAUTH (#297): unlike the rest of SYS_SYSINFO this names an authority, so it is
+ * capability-checked: the network cap, because a hub MAC is only ever used next to a socket,
+ * and a citizen with no socket has no business minting door credentials. The caller's message
+ * is copied in before anything is written back, and the name inside the MAC is the kernel's
+ * record of the caller, never a value the caller supplies. */
+static uint64_t sys_hubauth(uint32_t pid, uint64_t user_ptr, uint64_t len) {
+    static uint8_t in[1 + HUBKEY_TAG_LEN + HUBKEY_MSG_MAX];
+    if (!authorize(pid, CAP_RESOURCE_DEVICE, CAP_READ, DEVICE_ID_NET)) {
+        return SYSCALL_EPERM;
+    }
+    if (len < 2 || len > sizeof(in)) {
+        return SYSCALL_EINVAL;
+    }
+    if (!user_ok(user_ptr, len, 0)) {
+        return SYSCALL_EFAULT;
+    }
+    const uint8_t *src = (const uint8_t *)user_ptr;
+    for (uint64_t i = 0; i < len; i++) {
+        in[i] = src[i];
+    }
+    char name[HUBKEY_NAME_MAX];
+    hubkey_citizen(pid, name);
+    if (in[0] == 1) {
+        /* The message runs to the first NUL (it is text: nonce, request line, body digest),
+         * so the caller can pass its whole buffer as `len` to leave room for the answer. */
+        uint32_t mlen = 0;
+        while (1 + mlen < len && mlen < HUBKEY_MSG_MAX && in[1 + mlen]) {
+            mlen++;
+        }
+        uint32_t nlen = 0;
+        while (name[nlen]) {
+            nlen++;
+        }
+        if (mlen == 0 || len < HUBKEY_TAG_LEN + nlen + 1) {
+            return SYSCALL_EINVAL;
+        }
+        if (!hubkey_present()) {
+            return 0;
+        }
+        if (!user_ok(user_ptr, HUBKEY_TAG_LEN + nlen + 1, 1)) {
+            return SYSCALL_EFAULT;
+        }
+        uint8_t tag[HUBKEY_TAG_LEN];
+        hubkey_sign_request(name, in + 1, mlen, tag);
+        uint8_t *dst = (uint8_t *)user_ptr;
+        for (uint32_t i = 0; i < HUBKEY_TAG_LEN; i++) {
+            dst[i] = tag[i];
+        }
+        for (uint32_t i = 0; i <= nlen; i++) {
+            dst[HUBKEY_TAG_LEN + i] = (uint8_t)name[i];
+        }
+        return HUBKEY_TAG_LEN + nlen;
+    }
+    if (in[0] == 2) {
+        if (len < 1 + HUBKEY_TAG_LEN + 1) {
+            return SYSCALL_EINVAL;
+        }
+        uint32_t mlen = 0;
+        while (1 + HUBKEY_TAG_LEN + mlen < len && mlen < HUBKEY_MSG_MAX &&
+               in[1 + HUBKEY_TAG_LEN + mlen]) {
+            mlen++;
+        }
+        if (mlen == 0 || !hubkey_present()) {
+            return 0;
+        }
+        return (uint64_t)hubkey_verify_reply(name, in + 1 + HUBKEY_TAG_LEN, mlen, in + 1);
+    }
+    return SYSCALL_EINVAL;
+}
+
 /* Live introspection text (backs SYS_SYSINFO). Uncapped read-only reporting,
  * like SYS_GETPID/SYS_TICKS: it names no authority. The kernel formats the
  * text so the user side needs no struct ABI — SYSINFO_PS is one "PS: pid
  * name STATE" line per live process (formatted by process.c, which owns the
  * table), SYSINFO_MEM is a single "MEM: ..." stats line. */
 static uint64_t sys_sysinfo(uint32_t pid, uint64_t op, uint64_t user_ptr, uint64_t len) {
-    (void)pid;
     /* SYSINFO_QUIET is a bare boolean query (no buffer): returns 1 if the
      * kernel booted `quiet`, so a chatty service can silence its steady-state
      * console logging. Answered before the buffer checks. */
@@ -564,6 +634,9 @@ static uint64_t sys_sysinfo(uint32_t pid, uint64_t op, uint64_t user_ptr, uint64
      * query — answered here BEFORE the len==0 guard below. */
     if (op == SYSINFO_PEER_COUNT) {
         return (uint64_t)(int64_t)net_get_peer_count();
+    }
+    if (op == SYSINFO_HUBAUTH) {
+        return sys_hubauth(pid, user_ptr, len);
     }
     if (len == 0) {
         return 0;
