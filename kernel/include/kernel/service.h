@@ -150,6 +150,10 @@ typedef struct {
      * every start. The network-access right: SYS_RESOLVE (hostname lookup)
      * from ring 3. Held only by qsh (epic #73 follow-up). */
     uint8_t grant_net;
+    /* Make the network cap above GRANTABLE (adds CAP_GRANT), so the holder can lend a
+     * narrowed, one-hop slice of it to a program it spawned (SYS_CAP_DERIVE, ADR-0010
+     * amendment 2026-12-17). Held only by qsh: `netrun`. Needs grant_net. */
+    uint8_t grant_net_delegable;
     /* Grant a CAP_RESOURCE_FIELD read+write cap over field_region,
      * re-minted on every start. The holographic-memory right: SYS_IMPRINT
      * and SYS_RECALL against exactly that region (epic #95). The region is

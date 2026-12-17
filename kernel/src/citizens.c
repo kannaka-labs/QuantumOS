@@ -618,6 +618,9 @@ void user_shell_init(uint32_t ghostd_pid) {
         .grant_fswrite = 1,
         /* Network access: the shell alone may resolve hostnames (SYS_RESOLVE). */
         .grant_net = 1,
+        /* ...and may lend it, one hop, to a program it starts with `netrun`
+         * (ADR-0010 amendment). `run` still starts a program with nothing. */
+        .grant_net_delegable = 1,
         /* Holographic memory (epic #95): the shell holds field region 0 —
          * `imprint`/`recall` builtins give the operator associative
          * memory at the prompt. Scrubbed + re-minted on every restart,

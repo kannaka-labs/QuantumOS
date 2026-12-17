@@ -144,3 +144,42 @@ primitive as dead code, not as an available mechanism.
 - Shipped in: PR #177 — field-region spans + delegable span for agentd (regions 3-6, one delegator over its whole span).
 - Key code: syscall.c:1573-1659 (guard ladder), syscall.c:1553-1560 (24-byte request ABI), capability.c:159-206 (cap_derive), capability.c:242-263 (bounded cascade, capture-before-free), capability.c:418-438 (reaper REAP cascade), capability.c:208-229 (dormant cap_transfer), service.c:344-352 + service.h:140-147 (delegable-parent minting), citizens.c:633 and 816 (the only two `grant_field_delegable` setters), service.h:222-226 (monitored-target refusal rationale).
 - CI gates: `ci-smoke` delegation leg (Makefile:1087-1102) — requires `DELEG ENFORCED pid=` (subagentd proves recall-ok/imprint-EPERM narrowing, subagentd.c:98), `DELEG REVOKED pid=` (recall flips to EPERM after the delegator exits, subagentd.c:107-108 — the delegated-vs-static proof), and the absence of `DELEG BROKEN`; `ci-smoke` agentd demo gate (`AGENTD: DEMO OK qpu+field+spawn+society`, Makefile:1109) exercises span delegation to a live society; `ci-smoke-society-agents` (Makefile:2062-2066) proves the same across two coupled kernels.
+
+## Amendment 2026-12-17: a spawner may delegate to its own child
+
+**What was missing.** A program started with `run` holds nothing, by design. That left no way
+to give one program the network for one job: the only delegation targets were IPC peers
+(guard 7), and the shell deliberately has no spawn channel (ADR-0011: blanket minting was
+rejected, and qsh routes replies by its single IPC cap).
+
+**Decision.** Guard 7 accepts a second relationship: the target is a program the caller
+itself started with SYS_SPAWN, and both are still the same instances.
+
+- The kernel records, at spawn, the spawner's pid and generation and the child's generation
+  (`spawn_link`, syscall.c). `spawned_by()` holds only while all three match, so a recycled
+  pid on either side is not a child. No teardown hook is needed.
+- Every other guard is unchanged: one hop (no CAP_GRANT/CAP_REVOKE handed over), the caller
+  must be declared for the resource and hold a grantable cap, monitored services are never
+  targets, the recipient's manifest gains the row, and the derived cap is revoked when either
+  end dies.
+- The request struct and the syscall number are unchanged (the ABI golden is untouched).
+
+**First use.** qsh's network capability becomes grantable (`grant_net_delegable`, qsh only),
+and `netrun <path>` lends `CAP_DEVICE|CAP_READ` over the network device to the program it
+starts. The derive happens before the child has run: one CPU, and qsh has not yielded. Plain
+`run` lends nothing, as before. The egress grant (ADR-0030) still bounds where the program
+can connect; the capability is the right to ask, not a destination.
+
+**What this widens.** A citizen that can spawn and holds a grantable cap can now arm any
+initrd program with a slice of it. Today that is qsh alone, for the network alone, and the
+operator at the shell is who decides. A future spawner with grantable caps gets the same
+power without being wired to its children; that is intended, and it is why grantability stays
+a per-citizen declaration.
+
+**Residual.** If the derive fails, the child still runs, without the capability (qsh says so
+on the spawn line). The audit ledger shows the spawn but still not the derive (the open item
+above).
+
+Gate: `make ci-smoke-hub-guest`, cases l and m. Revert-confirmed twice: with the own-child
+clause removed case l fails (derive err 4, nothing lent); with `run` lending too, case m fails.
+

@@ -357,8 +357,8 @@ static svc_result_t start_slot(service_slot_t *slot) {
     }
     if (slot->def.grant_net) {
         uint32_t ncap = CAP_ID_INVALID;
-        if (cap_create(pid, CAP_RESOURCE_DEVICE, DEVICE_ID_NET, CAP_DEVICE | CAP_READ, 0, &ncap) !=
-            CAP_SUCCESS) {
+        uint32_t nperm = CAP_DEVICE | CAP_READ | (slot->def.grant_net_delegable ? CAP_GRANT : 0u);
+        if (cap_create(pid, CAP_RESOURCE_DEVICE, DEVICE_ID_NET, nperm, 0, &ncap) != CAP_SUCCESS) {
             boot_log("service: network cap grant failed");
             boot_log(slot->info.name);
         }

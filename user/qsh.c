@@ -131,6 +131,10 @@ static const struct help_row HELP[] = {
     {"programs", "run", "<path> [args...]", "start a program from the initrd as a citizen",
      "ls /bin lists what is installed (hello, args, qtop, life, consciousnessd, rhello, ...).\r\n"
      "  Try: run /bin/qtop. A running program is not stopped by Ctrl-C; most exit on their own."},
+    {"programs", "netrun", "<path> [args...]", "run, lending the program this shell's network",
+     "One hop: the program cannot pass the capability on, and it ends with the program. The\r\n"
+     "  kernel's egress grant still decides where it can connect (ADR-0030). Plain run lends "
+     "nothing."},
     {"files", "ls", "[path]", "list a directory of the initrd", ""},
     {"files", "cat", "<path>", "print a file", ""},
     {"files", "write", "<path> <text>", "create or replace an overlay file with the text", ""},
@@ -143,6 +147,10 @@ static const struct help_row HELP[] = {
      "The hub's guest door (ADR-0027) decides: allow, ask your person, or deny. Default "
      "10.0.2.2:7297. "
      "Needs an egress= grant for that address (ADR-0030)."},
+    {"net", "kannaka", "[@ip[:port]] status | recall <words> | remember <words> | tools",
+     "Kannaka's memory on the host, through the hub",
+     "Short for netrun /bin/kannaka. The hub's policy decides each call; remember is a write, "
+     "so a\r\n  person is usually asked first."},
     {"net", "tcpput", "<ip> <port> <bytes>", "send that many bytes over one TCP connection",
      "Up to 16 MiB. Within the egress grant."},
     {"net", "nslookup", "<host>", "resolve a name through the grant's DNS server", ""},
@@ -1083,33 +1091,10 @@ static void http_close(tcp_req_t *req) {
 static void cmd_hub(const char *args) {
     hub_addr_t addr = {{10, 0, 2, 2}, HUB_PORT}; /* QEMU user-mode networking's name for the host */
 
-    if (*args == '@') {
-        char ipbuf[24];
-        int n = 0;
-        args++;
-        while (*args && *args != ' ' && *args != ':' && n < (int)sizeof(ipbuf) - 1) {
-            ipbuf[n++] = *args++;
-        }
-        ipbuf[n] = '\0';
-        if (!parse_ipv4(ipbuf, addr.ip)) {
-            out("qsh: hub: the address after @ must be a dotted quad\r\n");
-            return;
-        }
-        if (*args == ':') {
-            args++;
-            addr.port = 0;
-            while (*args >= '0' && *args <= '9' && addr.port < 100000) {
-                addr.port = addr.port * 10 + (unsigned)(*args - '0');
-                args++;
-            }
-        }
-        if (addr.port == 0 || addr.port > 65535 || (*args && *args != ' ')) {
-            out("qsh: hub: bad port\r\n");
-            return;
-        }
-        while (*args == ' ') {
-            args++;
-        }
+    args = hub_parse_at(args, &addr);
+    if (!args) {
+        out("qsh: hub: after @ comes a dotted quad and an optional :port\r\n");
+        return;
     }
 
     char tool[80];
@@ -1736,7 +1721,11 @@ static void cmd_ghost_arg(const char *sub) {
 /* Start an initrd program (SYS_SPAWN — the shell's spawn capability at
  * work) and poll its fate with SYS_WAITPID, heartbeating so the watchdog
  * never mistakes the wait for a hang. */
-static void cmd_run(const char *path) {
+/* Start a program. With lend_net, lend it this shell's network capability first: one hop
+ * (the program cannot pass it on), read+device only, gone when the program or this shell
+ * dies, and still inside the kernel's egress grant (ADR-0010 amendment, ADR-0030). The
+ * program has not run yet when the derive happens: one CPU, and we have not yielded. */
+static void cmd_run(const char *path, int lend_net) {
     long pid = spawn_(path);
     if (pid < 0) {
         char b[LINE_MAX + 48];
@@ -1754,11 +1743,23 @@ static void cmd_run(const char *path) {
     char b[80];
     int o = ghost_put(b, 0, "qsh: spawned pid ");
     o = ghost_put_u(b, o, (unsigned)pid);
+    if (lend_net) {
+        cap_derive_req_t req = {CAP_RESOURCE_DEVICE, DEVICE_ID_NET, CAP_DEVICE | CAP_READ,
+                                (unsigned)pid, 0};
+        long d = cap_derive_(&req);
+        if (d == 0) {
+            o = ghost_put(b, o, " with this shell's network capability");
+        } else {
+            o = ghost_put(b, o, " WITHOUT the network (derive err ");
+            o = ghost_put_u(b, o, (unsigned)(-d));
+            o = ghost_put(b, o, ")");
+        }
+    }
     o = ghost_put(b, o, "\r\n");
     out_bytes(b, o);
 
     long r = WAITPID_RUNNING;
-    for (int tries = 0; tries < 5000 && r == WAITPID_RUNNING; tries++) {
+    for (int tries = 0; tries < (lend_net ? 60000 : 5000) && r == WAITPID_RUNNING; tries++) {
         heartbeat();
         r = waitpid_(pid);
         if (r == WAITPID_RUNNING) {
@@ -1780,6 +1781,32 @@ static void cmd_run(const char *path) {
         o = ghost_put(b, o, ")\r\n");
     }
     out_bytes(b, o);
+}
+
+/* `kannaka <verb> ...` is `netrun /bin/kannaka <verb> ...`: the memory client is a program of
+ * its own, so the hub's door sees the citizen "kannaka", not the shell. */
+static void cmd_kannaka(const char *args) {
+    char cmd[LINE_MAX + 16];
+    int o = ghost_put(cmd, 0, "/bin/kannaka ");
+    /* The optional @address and the verb stay separate arguments. Everything after the verb
+     * is the text: SYS_SPAWN keeps only eight arguments, so it goes as ONE, with each space
+     * sent as 0x1f, which /bin/kannaka turns back. A long sentence arrives whole. */
+    int words = (*args == '@') ? 2 : 1;
+    int i = 0;
+    while (args[i] && o < (int)sizeof(cmd) - 1) {
+        char c = args[i++];
+        if (c == ' ' && words > 0) {
+            while (args[i] == ' ') {
+                i++;
+            }
+            words--;
+        } else if (c == ' ') {
+            c = 0x1f;
+        }
+        cmd[o++] = c;
+    }
+    cmd[o] = '\0';
+    cmd_run(cmd, 1);
 }
 
 static void cmd_unknown(const char *line) {
@@ -2152,9 +2179,17 @@ static void execute(const char *line) {
     } else if (is_cmd(line, "cat")) {
         out("qsh: cat: usage: cat <path>\r\n");
     } else if ((a = arg_of(line, "run")) != 0) {
-        cmd_run(a);
+        cmd_run(a, 0);
     } else if (is_cmd(line, "run")) {
         out("qsh: run: usage: run <path> [args...]\r\n");
+    } else if ((a = arg_of(line, "netrun")) != 0) {
+        cmd_run(a, 1);
+    } else if (is_cmd(line, "netrun")) {
+        out("qsh: netrun: usage: netrun <path> [args...]\r\n");
+    } else if ((a = arg_of(line, "kannaka")) != 0) {
+        cmd_kannaka(a);
+    } else if (is_cmd(line, "kannaka")) {
+        cmd_kannaka("");
     } else if ((a = arg_of(line, "write")) != 0) {
         cmd_write(a);
     } else if (is_cmd(line, "write")) {

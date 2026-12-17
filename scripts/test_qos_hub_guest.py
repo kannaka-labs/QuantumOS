@@ -25,12 +25,22 @@ VM 3 boots with `hub_key=` matching a keyed door (the key never enters ring 3: t
   j. the same guest refuses an UNKEYED door (it could not authenticate that door's answers)
   k. a fake door that hands out a nonce and answers with a made-up tag: the guest prints
      nothing it sent and says the reply failed authentication
+  l. `netrun /bin/kannaka recall ...`: a program that is not the shell, lent the shell's
+     network capability for one hop, calls the door. The downstream gets the query with its
+     quote intact, and the ledger records the citizen `kannaka`, not `qsh`.
+  m. `run /bin/kannaka status` (nothing lent): refused in the guest, the door sees nothing
+  n. `kannaka remember ...` (qsh's shorthand): policy says ask, so it is queued for the
+     person as guest:<name>/kannaka, the whole 13-word text, and nothing is written
+  n2. the same through `netrun` with more words than SYS_SPAWN carries: refused in the
+     guest (a memory must not arrive with its end missing)
+  o. citizens have their own lists: the shell may not call a kannaka tool, and says so
 VM 4 boots with a DIFFERENT hub_key: the keyed door refuses it, nothing runs, and the guest
   reports that the reply was not authenticated.
 
 Revert-confirm: remove the allow-list check in nats_connector.py's _handle and case c fails
 (the downstream is called). Make guest_door.authenticate accept any tag and VM 4 fails (the
-wrong-key guest's call runs).
+wrong-key guest's call runs). Make qsh's plain `run` lend the network too and case m fails.
+Drop the own-child clause from sys_cap_derive and case l fails (nothing was lent).
 
 Run: make ci-smoke-hub-guest
 """
@@ -60,12 +70,12 @@ NAME = "gate-vm"
 class Downstream:
     """A downstream MCP session that records what reaches it."""
 
-    def __init__(self):
+    def __init__(self, tools=("echo", "secret", "send", "grant")):
         self.calls = []
+        self.tools = tools
 
     async def list_tools(self):
-        return NS(tools=[NS(name=n, description=n, inputSchema={"type": "object"})
-                         for n in ("echo", "secret", "send", "grant")])
+        return NS(tools=[NS(name=n, description=n, inputSchema={"type": "object"}) for n in self.tools])
 
     async def call_tool(self, name, arguments):
         self.calls.append((name, arguments))
@@ -95,12 +105,16 @@ class DoorThread:
         self.led = hub.HubLedger(self.db)
         self.led.broker.set_envelope(pb.Envelope(1, 1, ["storage"], 3600))
         self.down = Downstream()
-        self.hub = hub.Hub({"fake": self.down}, hub.Policy(
-            {"fake.echo": "allow", "fake.secret": "allow", "fake.send": "ask", "fake.grant": "deny"}), self.led)
+        self.memory = Downstream(("kannaka_status", "kannaka_recall", "kannaka_remember"))
+        self.hub = hub.Hub({"fake": self.down, "kannaka": self.memory}, hub.Policy(
+            {"fake.echo": "allow", "fake.secret": "allow", "fake.send": "ask", "fake.grant": "deny",
+             "kannaka.kannaka_status": "allow", "kannaka.kannaka_recall": "allow",
+             "kannaka.kannaka_remember": "ask"}), self.led)
         await self.hub.refresh()
         cfg = {"name": NAME, "port": 0, "allow": ["fake.echo", "fake.send", "fake.grant"]}
         if self.key_file:
             cfg["key_file"] = self.key_file
+            cfg["citizens"] = {"qsh": ["fake.echo", "fake.send", "fake.grant"], "kannaka": ["kannaka.*"]}
         self.door = GuestDoor(self.hub, cfg)
         inner = self.door._client
 
@@ -168,6 +182,12 @@ def fail(msg, text=""):
         print("--- guest output ---")
         print(text)
     sys.exit(1)
+
+
+def shell(vm, line, _done=None):
+    """Type a line at qsh; the text up to the sentinel that follows it (qsh waits for a
+    program it started, so the program's output and exit line are inside)."""
+    return vm._collect([line], 60, repr(line)).replace("\r", "")
 
 
 def hub_cmd(vm, port, rest):
@@ -322,6 +342,50 @@ def main():
         if "the reply failed authentication" not in t or ForgingDoor.SECRET in t:
             fail("k: a reply with a made-up tag was accepted or shown", t)
         print("OK: k — a reply without the door's MAC is refused and never shown")
+
+        memory = lambda: dk.ask(lambda: list(dk.memory.calls))                       # noqa: E731
+        t = shell(vm3, f'netrun /bin/kannaka @10.0.2.2:{kport} recall ghost "in static')
+        if memory() != [("kannaka_recall", {"query": 'ghost "in static', "limit": 3})]:
+            fail(f"l: the recall did not reach the memory server exactly once, intact: {memory()}", t)
+        if not (has_line(t, r"\] HUB: ok$") and "exited (code 0)" in t and "with this shell's network capability" in t):
+            fail("l: the program did not report the hub's answer", t)
+        who = dk.ask(lambda: [e["identity"] for e in dk.led.broker.ledger(limit=500)["events"]
+                              if e["event"] == "hub_guest_cmd" and e.get("cmd") == "kannaka.kannaka_recall"
+                              and e.get("outcome") == "ok"])
+        if who != [f"{NAME}/kannaka"]:
+            fail(f"l: the ledger does not name the program as the citizen: {who}", t)
+        print(f"OK: l — /bin/kannaka, lent the network for one hop, recalled as {NAME}/kannaka")
+
+        conns = dk.ask(lambda: dk.conns)
+        t = shell(vm3, f"run /bin/kannaka @10.0.2.2:{kport} status")
+        if "no network capability" not in t or "exited (code 1)" not in t or len(memory()) != 1:
+            fail("m: a program started with plain `run` reached the hub", t)
+        if dk.ask(lambda: dk.conns) != conns:
+            fail("m: the door saw a connection from a program that was lent nothing", t)
+        print("OK: m — plain run lends nothing: refused in the guest, the door never saw it")
+
+        said = "the tide keeps time and it does not hurry for any of us"       # 13 words: more than argv holds
+        t = shell(vm3, f"kannaka @10.0.2.2:{kport} remember {said}")
+        pending = dk.ask(lambda: dk.led.pending())
+        if not has_line(t, r"\] HUB: approval_required \S+$") or "exited (code 2)" not in t or len(memory()) != 1:
+            fail("n: a write to memory was not held for the person", t)
+        if [(p["origin"], p["tool"], p["arguments"]) for p in pending] != [
+                (f"guest:{NAME}/kannaka", "kannaka.kannaka_remember", {"text": said})]:
+            fail(f"n: the pending ask is not attributed to the kannaka citizen: {pending}", t)
+        print(f"OK: n — remember is held for the person, whole, as guest:{NAME}/kannaka; nothing written")
+
+        conns = dk.ask(lambda: dk.conns)
+        t = shell(vm3, f"netrun /bin/kannaka @10.0.2.2:{kport} remember do not ever write this one down")
+        if "too many words" not in t or "exited (code 1)" not in t or dk.ask(lambda: dk.conns) != conns:
+            fail("n2: a text whose end the kernel dropped was sent anyway", t)
+        if len(dk.ask(lambda: dk.led.pending())) != 1:
+            fail("n2: a cut text was queued for approval", t)
+        print("OK: n2 — more words than argv holds: refused in the guest, never sent cut")
+
+        t = hub_cmd(vm3, kport, "kannaka.kannaka_status {}")
+        if not has_line(t, r"^HUB: not_allowed$") or len(memory()) != 1:
+            fail("o: the shell called a tool that only the kannaka citizen is listed for", t)
+        print("OK: o — the shell is a different citizen: not_allowed for a kannaka tool")
     finally:
         vm3.shutdown()
 

@@ -253,7 +253,7 @@ $(RUST_PROGS:%=$(USER_BUILD)/%.elf) $(RUST_SERVICES:%=$(USER_BUILD)/%.elf): $(US
 ROOTFS_DIR = rootfs
 ROOTFS_FILES = $(shell find $(ROOTFS_DIR) -type f 2>/dev/null)
 ROOTFS_STAGE = $(BUILD_DIR)/rootfs-stage
-INITRD_BIN_PROGS = hello args libqtest consciousnessd qtop qprobe life agentsub qsave $(RUST_PROGS)
+INITRD_BIN_PROGS = hello args libqtest consciousnessd qtop qprobe life agentsub qsave kannaka $(RUST_PROGS)
 
 $(BUILD_DIR)/initrd.tar: $(ROOTFS_FILES) $(INITRD_BIN_PROGS:%=$(USER_BUILD)/%.elf)
 	@mkdir -p $(BUILD_DIR)

@@ -428,7 +428,7 @@ static inline long manifest_(char *buf, long len) {
  * one of the caller's own capabilities to a sub-agent. The parent cap is named
  * by (resource_type, resource_id) — the caller never passes a handle. `perms`
  * is the narrowed subset to hand over (must NOT include CAP_GRANT/CAP_REVOKE —
- * delegation is one-hop); `target_pid` must be an IPC peer of the caller;
+ * delegation is one-hop); `target_pid` must be an IPC peer of the caller, or a program the caller spawned;
  * `expiration` 0 = none (clamped <= parent). Returns 0, or a negative errno
  * (-4 EPERM: not grantable / not a valid IPC-peer target / intent-exceeding;
  * -1 EINVAL: perms==0). MUST stay byte-identical to cap_derive_req_k_t in
@@ -437,7 +437,10 @@ static inline long manifest_(char *buf, long len) {
  * resource types, for building a cap_derive_req_t. */
 #define CAP_READ 0x01
 #define CAP_WRITE 0x02
-#define CAP_RESOURCE_FIELD 6 /* cap_resource_type_t: holographic field regions */
+#define CAP_DEVICE 0x40
+#define CAP_RESOURCE_DEVICE 2 /* cap_resource_type_t: hardware devices */
+#define CAP_RESOURCE_FIELD 6  /* cap_resource_type_t: holographic field regions */
+#define DEVICE_ID_NET 0x8139  /* the network device (kernel/net.h) */
 
 typedef struct {
     unsigned int resource_type;
