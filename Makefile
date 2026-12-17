@@ -541,6 +541,7 @@ ci-smoke: kernel
 	@( printf 'help\nps\nfree\nuptime\ndate\nghost\nqrand\nls\ncat /docs/hello.txt\nrun /bin/hello\nrun /bin/args alpha quantumos\nrun /bin/libqtest\nrun /bin/rhello\nrun /bin/consciousnessd\nrun /bin/qtop\nrun /bin/life\nghost\nimprint the cat sat on the mat\nimprint pure quantum wave dynamics\nimprint hello little world\nrecall the cxt sxt on thx mxt\nfieldtest\nwrite /data/note ramfs-works\nls /data\nrm /data/note\nsync\nexit\n'; sleep 15; printf 'ghost\n'; sleep 4; printf 'ghost exit\n'; sleep 7; printf 'ghost\n'; sleep 6 ) | \
 		timeout 34s qemu-system-x86_64 -kernel $(BUILD_DIR)/kernel.elf32 \
 		-append agentdemo \
+		-nic none \
 		-serial stdio -m 128M -display none -no-reboot 2>&1 | tee /tmp/qemu-boot.log || true
 	@echo ""
 	@echo "[3/3] Validating boot output..."
@@ -1418,18 +1419,26 @@ ci-smoke: kernel
 		echo ""; echo "=== Smoke Test FAILED ==="; exit 1; \
 	fi
 	@echo "SUCCESS: living shell survived a ghostd rebirth (dead-target unlink + re-mint, ADR-0023 Part 1)"
-	@# epic #73: the default boot attaches no rtl8139, so the NIC driver must
-	@# report its honest absence and MUST NOT claim a NIC came up.
+	@# epic #73: this boot has no NIC, so every driver must report its honest
+	@# absence and none may claim a NIC came up. QEMU's `pc` machine attaches an
+	@# e1000 by default, and since #252 the kernel drives it, so the boot above
+	@# passes `-nic none` to make "no NIC" true. Without that flag this block
+	@# fails (the e1000 binds first and the rtl8139 probe never runs).
 	@if ! grep -q "NET: no rtl8139" /tmp/qemu-boot.log 2>/dev/null; then \
 		echo "ERROR: NIC-less boot did not report 'NET: no rtl8139'"; \
 		echo "Boot log:"; cat /tmp/qemu-boot.log 2>/dev/null || true; \
 		echo ""; echo "=== Smoke Test FAILED ==="; exit 1; \
 	fi
-	@if grep -q "NET: rtl8139 up" /tmp/qemu-boot.log 2>/dev/null; then \
-		echo "ERROR: NIC-less boot falsely claimed 'NET: rtl8139 up'"; \
+	@if ! grep -q "NET: no network device found" /tmp/qemu-boot.log 2>/dev/null; then \
+		echo "ERROR: NIC-less boot did not report 'NET: no network device found'"; \
 		echo ""; echo "=== Smoke Test FAILED ==="; exit 1; \
 	fi
-	@echo "SUCCESS: NIC-less boot degrades honestly (no rtl8139 reported)"
+	@if grep -qE "NET: (rtl8139|e1000|virtio-net) up" /tmp/qemu-boot.log 2>/dev/null; then \
+		echo "ERROR: NIC-less boot falsely claimed a NIC came up"; \
+		grep -E "NET: (rtl8139|e1000|virtio-net) up" /tmp/qemu-boot.log; \
+		echo ""; echo "=== Smoke Test FAILED ==="; exit 1; \
+	fi
+	@echo "SUCCESS: NIC-less boot degrades honestly (no driver bound, none claimed up)"
 	@echo ""
 	@echo "=== Smoke Test PASSED ==="
 

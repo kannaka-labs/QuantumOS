@@ -523,6 +523,25 @@ jobs:
     - name: Build + boot with the resonant scheduler and print the comparison
       run: make ci-smoke-resonant
 
+  base-smoke:
+    name: Base smoke suite (make ci-smoke, the core gates)
+    runs-on: ubuntu-26.04   # explicit image, see #346
+    needs: [build]
+    # Single-sourced `make ci-smoke`: the suite the README and CLAUDE.md name as the
+    # core gate. No job ran it. It went red on main when the e1000 driver landed
+    # (#252): QEMU's default NIC bound, so its last check ("NET: no rtl8139") could
+    # not pass, and nothing noticed. It boots with `-nic none` now and runs here.
+    steps:
+    - name: Checkout code
+      uses: actions/checkout@v4
+    - name: Install dependencies
+      run: |
+        sudo apt-get update
+        sudo apt-get install -y build-essential qemu-system-x86 nasm
+        rustup target add x86_64-unknown-none   # the Rust citizens (user/rust, #263)
+    - name: Boot once and assert every core gate
+      run: make ci-smoke
+
   qseed-handoff:
     name: qseed Handoff + errno-collision gate (SYS_QSEED provenance)
     runs-on: ubuntu-26.04   # explicit image, see #346
