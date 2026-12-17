@@ -34,6 +34,12 @@ Full per-PR provenance: `git log` and the PR list on GitHub.
   marketplace (#352).
 
 ### Guest
+- `/bin/kannaka` and qsh's `kannaka`: Kannaka's memory on the host, from inside the guest
+  (#297). `status`, `recall`, `remember` and `tools` go through the hub's guest door to the
+  Kannaka plugin's MCP server; the door sees the citizen `kannaka` and the hub's policy decides
+  each call (`remember` asks a person). `user/hub.h` is the client it shares with qsh.
+- qsh `netrun <path>`: start a program and lend it the shell's network capability for one hop
+  (ADR-0010 amendment). Plain `run` still lends nothing.
 - `hub [@ip[:port]] tools | <tool> [json]` in qsh asks the host's hub to run a tool (#297 slice
   6, ADR-0027 amended). The kernel's egress grant decides whether the hub's guest door can be
   reached; the door's allow-list (empty by default) and the hub policy decide the rest. An `ask`
@@ -47,6 +53,10 @@ Full per-PR provenance: `git log` and the PR list on GitHub.
   and the browser demo stop describing `ghost` as dice (#358).
 
 ### Security
+- SYS_CAP_DERIVE accepts the caller's own spawned child as a target, not only an IPC peer
+  (ADR-0010 amendment 2026-12-17). The kernel checks the spawn link by generation on both
+  sides; every other guard, the request struct and the syscall number are unchanged. qsh's
+  network capability is now grantable (`grant_net_delegable`), for `netrun`.
 - The hub's guest door can require a key (#297, ADR-0027 amendment 2). The host boots the guest
   with `hub_key=<64 hex>`; the kernel MACs each hub request for a citizen that holds the network
   capability and binds that citizen's process name into the MAC (`SYSINFO_HUBAUTH`), so the key

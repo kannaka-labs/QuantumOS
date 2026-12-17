@@ -22,6 +22,7 @@
 #include "sha256.h"
 
 #define HUB_PORT 7297
+#define HUB_BODY_MAX 1024  /* JSON arguments one call can carry */
 #define HUB_REPLY_MAX 6144 /* head + body the client will hold; the door caps a body at 4096 */
 
 #define HUB_E_NOCAP (-1)   /* no network capability */
@@ -36,6 +37,47 @@ typedef struct {
     unsigned char ip[4];
     unsigned port;
 } hub_addr_t;
+
+/* Parse an optional leading "@a.b.c.d[:port]" and the spaces after it. Returns the rest of
+ * the string, or 0 if what follows the @ is not an address. No @ at all leaves `a` alone. */
+static inline const char *hub_parse_at(const char *s, hub_addr_t *a) {
+    if (*s != '@') {
+        return s;
+    }
+    s++;
+    for (int i = 0; i < 4; i++) {
+        unsigned v = 0;
+        int digits = 0;
+        while (*s >= '0' && *s <= '9' && digits < 3) {
+            v = v * 10 + (unsigned)(*s++ - '0');
+            digits++;
+        }
+        if (digits == 0 || v > 255 || (i < 3 && *s++ != '.')) {
+            return 0;
+        }
+        a->ip[i] = (unsigned char)v;
+    }
+    if (*s == ':') {
+        unsigned port = 0;
+        int digits = 0;
+        s++;
+        while (*s >= '0' && *s <= '9' && digits < 5) {
+            port = port * 10 + (unsigned)(*s++ - '0');
+            digits++;
+        }
+        if (digits == 0 || port == 0 || port > 65535) {
+            return 0;
+        }
+        a->port = port;
+    }
+    if (*s && *s != ' ') {
+        return 0;
+    }
+    while (*s == ' ') {
+        s++;
+    }
+    return s;
+}
 
 static inline const char *hub_strerror(long e) {
     switch (e) {
@@ -257,7 +299,7 @@ static inline long hub_call(const hub_addr_t *a, const char *tool, const char *b
     }
     path[pl] = '\0';
     const char *method = tool ? "POST" : "GET";
-    if (blen < 0 || blen > 1024) {
+    if (blen < 0 || blen > HUB_BODY_MAX) {
         return HUB_E_ARG;
     }
 
@@ -280,7 +322,7 @@ static inline long hub_call(const hub_addr_t *a, const char *tool, const char *b
         keyed = r > 32;
     }
 
-    static char reqbuf[1024 + 512];
+    static char reqbuf[HUB_BODY_MAX + 512];
     int g = 0;
     if (keyed) {
         g = hub_put(reqbuf, 0, sizeof(reqbuf), "GET /v1/nonce HTTP/1.0\r\n\r\n");

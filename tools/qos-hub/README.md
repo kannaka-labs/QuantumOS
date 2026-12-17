@@ -320,10 +320,45 @@ Limits, stated plainly:
 - **Authenticity, not secrecy.** Plain TCP, no TLS in the guest. Loopback or a host-only
   network only.
 - **Who can call.** `user/hub.h` (`hub_call`) works for any citizen holding the network
-  capability: today that is qsh and the networked services. A program started with `run` has
-  no network capability yet.
+  capability: qsh, the networked services, and a program the shell starts with
+  `netrun <path>` (it is lent the capability for one hop, ADR-0010). A program started with
+  plain `run` holds nothing and is refused in the guest.
 - **Short arguments from the shell.** A qsh line is 120 characters. `hub_call` itself takes
   1024 bytes.
+
+### Kannaka's memory, from the guest
+
+`/bin/kannaka` is the first client that is not the shell. It calls the Kannaka plugin's MCP
+server (the `kannaka` entry under `servers`) through the door:
+
+```
+qsh> kannaka status
+qsh> kannaka recall what did the ghost say
+qsh> kannaka remember the tide keeps time        # a write: the shipped policy asks you first
+qsh> kannaka tools
+```
+
+`kannaka ...` in qsh is `netrun /bin/kannaka ...`. Because it is its own program, a keyed door
+sees the citizen `kannaka`, not `qsh`, and can list exactly what it may do:
+
+```
+"guest": {"name": "qos-dev", "key_file": "~/.qos/hub-door.key",
+          "citizens": {"kannaka": ["kannaka.kannaka_status", "kannaka.kannaka_recall",
+                                   "kannaka.kannaka_remember"]}}
+```
+
+With that config the shell itself cannot call those tools (`HUB: not_allowed`), and the
+program cannot call anything else. `remember` stays `ask` in the policy, so the guest gets an
+approval id and you decide with `qos_hub.py approve`.
+
+Tried once against the real plugin on a Windows desktop (hub in WSL2, the plugin's server
+under Windows node, 2026-12-17): `tools`, `status` and `recall` answered in 0.2 to 1.3 s, and
+`remember` was held as `guest:<name>/kannaka`. That is one run on one machine, not a rate.
+
+Limits: a reply is cut at `max_reply` (at most 4096 bytes), so a long recall shows its first
+results only. Through `netrun` directly the text is at most five words, because SYS_SPAWN
+carries eight arguments; the program refuses a longer one instead of sending it cut. qsh's
+`kannaka` has no such limit (up to its 120-character line).
 
 Gate: `make ci-smoke-hub-guest` boots four guests against real doors.
 

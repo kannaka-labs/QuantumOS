@@ -1325,6 +1325,25 @@ int spawn_argv_leak_selftest(void) {
     return 0;
 }
 
+/* Who spawned whom (ADR-0010 amendment 2026-12-17). SYS_CAP_DERIVE lets a citizen lend a
+ * capability to a program IT started, without an IPC channel to it. Both generations are
+ * kept because pids recycle first-fit: the link holds only while the same child instance
+ * and the same spawner instance are both alive. Single CPU, syscalls run cli'd. */
+static struct {
+    uint32_t spawner_pid;
+    uint32_t spawner_gen;
+    uint32_t child_gen;
+} spawn_link[MAX_PROCESSES];
+
+static bool spawned_by(uint32_t child_pid, uint32_t spawner_pid) {
+    if (child_pid >= MAX_PROCESSES || spawner_pid == KERNEL_PROCESS_ID) {
+        return false;
+    }
+    return spawn_link[child_pid].spawner_pid == spawner_pid &&
+           spawn_link[child_pid].spawner_gen == process_get_generation(spawner_pid) &&
+           spawn_link[child_pid].child_gen == process_get_generation(child_pid);
+}
+
 static uint64_t sys_spawn(uint32_t pid, uint64_t cmd_ptr) {
     if (!authorize(pid, CAP_RESOURCE_PROCESS, CAP_EXECUTE, SPAWN_RESOURCE_ID)) {
         return SYSCALL_EPERM;
@@ -1414,6 +1433,11 @@ static uint64_t sys_spawn(uint32_t pid, uint64_t cmd_ptr) {
      * quota. */
     manifest_spawn_charge(pid);
     audit_spawn(pid, new_pid);
+    if (new_pid < MAX_PROCESSES) {
+        spawn_link[new_pid].spawner_pid = pid;
+        spawn_link[new_pid].spawner_gen = process_get_generation(pid);
+        spawn_link[new_pid].child_gen = process_get_generation(new_pid);
+    }
     return new_pid;
 }
 
@@ -1757,8 +1781,13 @@ static uint64_t sys_cap_derive(uint32_t pid, uint64_t req_ptr) {
     /* IPC-PEER requirement: the caller may only delegate to a pid it holds an
      * IPC send-cap for — so it can reach only peers it was explicitly wired to.
      * This is what stops a CAP_GRANT holder from injecting a cap into an
-     * arbitrary victim (qsh/kannakad/etc, which it has no IPC cap for). */
-    if (cap_find_resource(pid, CAP_RESOURCE_IPC, CAP_WRITE, req.target_pid) != CAP_SUCCESS) {
+     * arbitrary victim (qsh/kannakad/etc, which it has no IPC cap for).
+     * OR OWN CHILD (ADR-0010 amendment 2026-12-17): a program the caller itself
+     * started with SYS_SPAWN, still the same instance. That is as explicit a
+     * relationship as an IPC wire, and it is what lets the shell lend the network
+     * to one program without holding a channel into it. */
+    if (!spawned_by(req.target_pid, pid) &&
+        cap_find_resource(pid, CAP_RESOURCE_IPC, CAP_WRITE, req.target_pid) != CAP_SUCCESS) {
         audit_deny(pid, CAP_RESOURCE_IPC, req.target_pid, CAP_WRITE);
         return SYSCALL_EPERM;
     }

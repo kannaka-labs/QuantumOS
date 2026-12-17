@@ -109,9 +109,9 @@ dispatcher):
 |---|---|
 | memory | `imprint [--energy 0-100] <text>`, `recall <cue>`, `field` (read-only slot listing), `fieldtest`, `ghost [exit]` |
 | quantum | `qrand`, `qseed`, `qpu run\|real <bell\|ghz3\|grover3> [shots]`, `qpu job <id>` |
-| programs | `run <path> [args...]` (`ls /bin` lists what is installed) |
+| programs | `run <path> [args...]` (`ls /bin` lists what is installed), `netrun <path> [args...]` (the same, lending the program this shell's network capability for one hop) |
 | files | `ls [path]`, `cat <path>`, `write <path> <text>`, `rm <path>`, `sync` |
-| net | `http <host> [port]`, `tcpput <ip> <port> <bytes>`, `nslookup <host>`, `udping <host>`, `net2 <peer-ip>`, `egress`, `hub [@ip[:port]] tools\|<tool> [json]` |
+| net | `http <host> [port]`, `tcpput <ip> <port> <bytes>`, `nslookup <host>`, `udping <host>`, `net2 <peer-ip>`, `egress`, `hub [@ip[:port]] tools\|<tool> [json]`, `kannaka [@ip[:port]] status\|recall <words>\|remember <words>\|tools` |
 | system | `ps`, `sched`, `manifest`, `audit`, `free`, `uptime`, `date`, `pid`, `echo <text>` |
 | shell | `clear`, `help [command]`, `exit` |
 
