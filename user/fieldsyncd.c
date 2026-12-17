@@ -78,6 +78,16 @@ static void note_aggregate(const char *buf, long got) {
  * load-bearing. */
 static uint8_t session_key[32];
 static int have_key;
+/* Fail closed across a rebirth (#374). A watchdog-reborn fieldsyncd starts
+ * with no key and cannot tell "this node was keyed and I lost the key" from
+ * "this node never had one". Admitting frames in that state is fail-open: for
+ * the ~2 s until swarm_svc re-forwards, or for as long as swarm_svc has lost
+ * its own copy, a keyless or spoofed peer couples to a node its operator
+ * keyed. So a reborn fieldsyncd HOLDS: it admits no peer frame and sends none
+ * until swarm_svc answers, with the key ("K") or with an explicit statement
+ * that it holds none ("NOKEY"). A first boot does not hold: before the host
+ * admits a key the wire is unauthenticated by design (ADR-0019). */
+static int key_hold;
 /* Monotonic per-sender transmit sequence, seeded from the boot tick at _start
  * (and re-seeded on rebirth) so a reborn node's seq is always above what its
  * peers last accepted — SYS_TICKS survives ring-3 rebirth and climbs ~100/s.
@@ -96,6 +106,10 @@ static uint32_t peer_last_seq[GHOST_MAX_PEERS];
 static uint32_t rejects;
 static int reject_badmac_logged;
 static int reject_replay_logged;
+static int reject_hold_logged;
+#ifdef QOS_FAULT_REBIRTH
+static long fault_die_at; /* 0 = not armed; else the tick to exit at */
+#endif
 
 /* Capture a "K"+32-byte key handoff from swarm_svc. Dual-sited like
  * note_aggregate — the key can race a snapshot reply. `got` is recv_msg's
@@ -125,7 +139,25 @@ static void note_key(const char *buf, long got) {
             write_str("FSKEY: rekeyed (replay watermarks reset)");
         }
         have_key = 1;
+        key_hold = 0;
+    } else if (got != 0 && buf[0] == 'N' && buf[1] == 'O' && buf[2] == 'K' && buf[3] == 'E' &&
+               buf[4] == 'Y') {
+        /* swarm_svc states it holds no key (#374). It sends this only on its
+         * FIRST life, where "no key" is a fact about the node and not a lost
+         * cache. Releases a rebirth hold; never un-keys a keyed node. */
+        if (key_hold && !have_key) {
+            key_hold = 0;
+            write_str("FSKEY: bridge holds no key — unauthenticated coupling resumed");
+        }
     }
+#ifdef QOS_FAULT_REBIRTH
+    /* TEST BUILDS ONLY (make QOS_FAULT_REBIRTH=1, the ci-smoke-rebirth-auth
+     * gate): swarm_svc asks this process to die after a delay, so the gate can
+     * force the rebirth a real hang would cause. Never compiled by default. */
+    if (got != 0 && buf[0] == 'X' && buf[1] == 'D' && buf[2] == 'I' && buf[3] == 'E') {
+        fault_die_at = ticks() + (long)(uint8_t)buf[4] * 10; /* 100 ms units */
+    }
+#endif
 }
 
 /* The configured peer set (epic #139 N-way society): up to GHOST_MAX_PEERS
@@ -263,6 +295,12 @@ void _start(void) {
         }
     }
 
+    /* #374: a reborn fieldsyncd holds the wire until swarm_svc answers. */
+    if (svc_restarts() > 0) {
+        key_hold = 1;
+        write_str("FSKEY: reborn without a key — peer frames held until the bridge answers");
+    }
+
     long last_send = ticks() - 200; /* send on the first iteration */
     int wiring_warned = 0;
     /* Seed the transmit sequence above any plausible peer watermark (ADR-0019):
@@ -271,6 +309,12 @@ void _start(void) {
 
     for (;;) {
         heartbeat();
+#ifdef QOS_FAULT_REBIRTH
+        if (fault_die_at != 0 && ticks() >= fault_die_at) {
+            write_str("FSFAULT: test build — exiting on request");
+            exit_(0);
+        }
+#endif
 
         /* Drain a pending agentd aggregate handoff (epic #178). Non-blocking;
          * ghost snapshot replies arriving here are impossible (each snapshot
@@ -333,6 +377,12 @@ void _start(void) {
                  * is unchanged until the host admits a key. Source IP already
                  * passed in_peer_set; the MAC is what a spoofed source cannot
                  * forge. */
+                if (key_hold) {
+                    /* #374: reborn and not yet answered — admit nothing. */
+                    note_reject("FSAUTH: FSYN frame held (reborn, no key yet)",
+                                &reject_hold_logged);
+                    continue;
+                }
                 if (have_key) {
                     uint8_t want[32];
                     hmac_sha256(session_key, 32, rbuf, FSYN_MAC_COVERED, want);
@@ -411,7 +461,11 @@ void _start(void) {
                 ((uint8_t *)&out)[i] = 0; /* seq=0 + zero tag for the unkeyed path */
             }
             out.magic = FSYN_MAGIC;
-            if (ghost_snapshot(out.phase)) {
+            if (key_hold) {
+                /* #374: held — send nothing either. A zero-tag frame from a node
+                 * that may be keyed would only be rejected by its keyed peers.
+                 * The top of the loop drains the K / NOKEY that ends the hold. */
+            } else if (ghost_snapshot(out.phase)) {
                 wiring_warned = 0; /* wiring works — a LATER outage warns anew */
                 /* ADR-0019: a keyed node stamps a fresh transmit seq and an HMAC
                  * over magic||seq||phase; an unkeyed node ships seq=0 + a zero

@@ -156,6 +156,10 @@ first match.
   cached-key re-forward (Decision, Part 2) is what re-delivers it. If swarm-svc
   itself also died and lost its cache, re-admission falls back to the host —
   that window is accepted.
+  **Amended (#374): the window is closed, not accepted.** Until the key came
+  back, a reborn `fieldsyncd` had `have_key == 0`, skipped the MAC check and
+  admitted every frame from a configured peer: about 2 s with a living
+  swarm-svc, indefinitely with a reborn one. See "Amendment (#374)" below.
 - The cli window freezes services[] against concurrent mutation, but NOT
   against staleness — hence the mandatory liveness+generation guard in both
   passes (Decision, Part 2). An implementation that drops that guard reopens
@@ -168,6 +172,55 @@ first match.
   the follow-up increment: `GHOST_EXIT` + `ghost exit` + the
   post-`GHOSTD: FIELD REBORN` slice gate) gates the integration — the living
   shell's answer after ghostd's rebirth requires the unlink AND the re-mint.
+
+## Amendment (#374): a reborn fieldsyncd holds the wire
+
+The key re-forward of Part 2 restores the key. It did not say what a reborn
+`fieldsyncd` does while it waits. It behaved as an unkeyed node: no MAC check,
+every configured peer's frame admitted. On a node the operator had keyed, that
+is fail-open.
+
+A reborn `fieldsyncd` cannot tell "I lost the key" from "this node never had
+one". Only swarm-svc can. So:
+
+- `fieldsyncd` reads `svc_restarts()` at start. On a rebirth it **holds**: it
+  admits no FSYN frame and sends none. A first boot does not hold (ADR-0019:
+  the wire is unauthenticated until the host admits a key).
+- swarm-svc answers every `fieldsyncd` pid it sees, on the existing 2 s watch:
+  - it has the key: `K` + key, as before. The hold ends, the MAC applies.
+  - it has no key and is on its **first life**: `NOKEY`. The host has admitted
+    none, which is a fact about the node. The hold ends and unauthenticated
+    coupling resumes, so a society that never asked for authentication is not
+    partitioned by a rebirth.
+  - it has no key and was **itself reborn**: nothing. It has lost its cache and
+    cannot know whether the node was keyed. `fieldsyncd` stays held until the
+    host admits a key again.
+
+The two open questions of #374, decided:
+
+- *swarm-svc dead or reborn: fail closed, or a bounded timeout?* Fail closed,
+  no timeout. A timeout would turn the hold back into the fail-open window
+  with a longer fuse, and the attacker only has to wait. The cost: a society
+  that was never keyed and loses **both** citizens on one member stays
+  uncoupled on that member until the host admits a key or reboots it. The node
+  says so (`SWARM: reborn without a key — fieldsyncd stays held until the host
+  admits one`).
+- *An ADR-0023 amendment?* Yes, this one.
+
+`NOKEY` is trusted as much as `K` is: it arrives over the same from-only
+swarm-svc → fieldsyncd IPC cap, and recv reports the sender pid, but
+`fieldsyncd` does not check that pid for either message. That is unchanged
+here and is the cap system's guarantee, not this amendment's.
+
+**Gate.** `make ci-smoke-rebirth-auth` (`scripts/test_qos_rebirth_auth.py`).
+It needs the rebirths to happen, so it builds the user citizens with
+`QOS_FAULT_REBIRTH=1`: a host-admitted key whose first byte is `0xF1`..`0xF3`
+makes `fieldsyncd` (and for `0xF2` swarm-svc) exit once. The default build
+carries none of that code. Three 2-VM cases, the peer never keyed: keyed
+rebirth (no keyless frame admitted, key installed again), both reborn (held
+for 10 s, then a host re-admit ends the hold), unkeyed rebirth (held until
+`NOKEY`, then coupling resumes). Revert-confirmed: with the hold removed, case
+1 fails with a keyless peer's frame admitted.
 
 ## Evidence
 

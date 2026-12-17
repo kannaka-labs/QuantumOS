@@ -503,6 +503,26 @@ jobs:
         path: quantum_test_results.txt
         retention-days: 7
 
+  rebirth-auth:
+    name: Rebirth fail-closed gate (#374, a reborn fieldsyncd holds the wire)
+    runs-on: ubuntu-26.04   # explicit image, see #346
+    needs: [build]
+    # Single-sourced `make ci-smoke-rebirth-auth`. It rebuilds the user citizens
+    # with QOS_FAULT_REBIRTH=1 so a host-admitted key can force the watchdog
+    # rebirths, then proves a reborn fieldsyncd admits no peer frame until
+    # swarm_svc answers it (ADR-0023 amendment). The default build has no fault
+    # code, so this job cannot use the build artifact.
+    steps:
+    - name: Checkout code
+      uses: actions/checkout@v4
+    - name: Install dependencies
+      run: |
+        sudo apt-get update
+        sudo apt-get install -y build-essential qemu-system-x86 nasm
+        rustup target add x86_64-unknown-none   # the Rust citizens (user/rust, #263)
+    - name: Force the rebirths and assert the hold
+      run: make ci-smoke-rebirth-auth
+
   resonant-experiment:
     name: Resonant Scheduler Experiment (SCHED_RESONANT, honest measurement)
     runs-on: ubuntu-26.04   # explicit image, see #346
