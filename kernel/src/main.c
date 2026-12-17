@@ -1068,6 +1068,14 @@ static void parse_boot_cmdline(uint32_t info_addr) {
             hub_key_hex[i] = 0;
         }
     }
+    /* ADR-0034 slice 2: the key this machine's saves are sealed under. Never logged. */
+    static char save_key_hex[80];
+    if (cmdline_get_value(cmd, "save_key=", save_key_hex, (int)sizeof(save_key_hex))) {
+        savekey_set(save_key_hex);
+        for (unsigned i = 0; i < sizeof(save_key_hex); i++) {
+            save_key_hex[i] = 0;
+        }
+    }
     /* Parse the (possibly comma-separated) peer= list directly — do NOT gate on
      * cmdline_get_ipv4, which hard-rejects the ',' in a multi-peer list. */
     cmdline_get_peers(cmd);

@@ -608,6 +608,27 @@ static uint64_t sys_hubauth(uint32_t pid, uint64_t user_ptr, uint64_t len) {
         }
         return (uint64_t)hubkey_verify_reply(name, in + 1 + HUBKEY_TAG_LEN, mlen, in + 1);
     }
+    if (in[0] == 3) {
+        /* ADR-0034 slice 2: this citizen's save key, derived from the host's. The host key
+         * itself never leaves the kernel, and another citizen's name gives another key. */
+        if (len < HUBKEY_TAG_LEN) {
+            return SYSCALL_EINVAL;
+        }
+        if (!savekey_present()) {
+            return 0;
+        }
+        if (!user_ok(user_ptr, HUBKEY_TAG_LEN, 1)) {
+            return SYSCALL_EFAULT;
+        }
+        uint8_t k[HUBKEY_TAG_LEN];
+        savekey_for(name, k);
+        uint8_t *dst = (uint8_t *)user_ptr;
+        for (uint32_t i = 0; i < HUBKEY_TAG_LEN; i++) {
+            dst[i] = k[i];
+            k[i] = 0;
+        }
+        return HUBKEY_TAG_LEN;
+    }
     return SYSCALL_EINVAL;
 }
 

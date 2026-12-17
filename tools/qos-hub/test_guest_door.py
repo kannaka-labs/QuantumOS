@@ -30,6 +30,9 @@ class FakeSession:
 
     async def call_tool(self, name, arguments):
         self.calls.append((name, arguments))
+        if name == "broken":
+            return NS(content=[NS(type="text", text=json.dumps({"exit_code": 2, "stderr": "refused: no such save"}))],
+                      isError=True)
         if name == "big":
             return NS(content=[NS(type="text", text="x" * 5000)], isError=False)
         if name == "odd":
@@ -40,11 +43,11 @@ class FakeSession:
 def make(tmp_path, **guest):
     led = hub.HubLedger(str(tmp_path / "pb.db"))
     led.broker.set_envelope(pb.Envelope(1, 1, ["storage"], 3600))
-    k = FakeSession(["status", "recall", "send", "grant", "big", "odd"])
-    h = hub.Hub({"k": k}, hub.Policy({"k.status": "allow", "k.recall": "allow", "k.big": "allow", "k.odd": "allow",
+    k = FakeSession(["status", "recall", "send", "grant", "big", "odd", "broken"])
+    h = hub.Hub({"k": k}, hub.Policy({"k.status": "allow", "k.recall": "allow", "k.big": "allow", "k.odd": "allow", "k.broken": "allow",
                                       "k.send": "ask", "k.grant": "deny"}), led)
     asyncio.run(h.refresh())
-    cfg = {"name": "qos-dev", "port": 0, "allow": ["k.status", "k.send", "k.grant", "k.big", "k.odd"], **guest}
+    cfg = {"name": "qos-dev", "port": 0, "allow": ["k.status", "k.send", "k.grant", "k.big", "k.odd", "k.broken"], **guest}
     return GuestDoor(h, cfg), h, k, led
 
 
@@ -196,7 +199,7 @@ def test_listening_is_in_the_ledger(tmp_path):
     door, _h, _k, led = make(tmp_path)
     run(door)
     [e] = events(led, "hub_guest_listening")
-    assert e["name"] == "qos-dev" and e["bind"] == "127.0.0.1" and e["allow"] == 5
+    assert e["name"] == "qos-dev" and e["bind"] == "127.0.0.1" and e["allow"] == 6
 
 
 # ---- the keyed door ----
@@ -358,7 +361,7 @@ def test_keyed_config_is_checked(tmp_path):
                 {"key_file": str(good), "citizens": {"bad name": ["k.*"]}},
                 {"key_file": str(good), "citizens": {"qsh": ["hub_*"]}},
                 {"key_file": str(good), "name": "x" * 33},
-                {"max_reply": 5000}):
+                {"max_reply": 9000}):
         with pytest.raises(ConfigError):
             GuestDoor(h, {"name": "ok", "port": 1, **bad})
 
@@ -372,3 +375,17 @@ def test_the_key_is_in_no_ledger_row_and_no_error(tmp_path):
     session(door, go)
     blob = json.dumps(led.broker.ledger(limit=500))
     assert KEY.hex() not in blob
+
+
+def test_a_tool_that_ran_and_failed_tells_the_guest_what_it_said(tmp_path):
+    door, _h, k, _led = make(tmp_path)
+
+    async def go():
+        await door.start()
+        try:
+            return await http(door, post("k.broken"))
+        finally:
+            await door.stop()
+    status, body = asyncio.run(go())
+    assert body.startswith("HUB: failed\n") and "refused: no such save" in body and status != 200
+    assert [c[0] for c in k.calls] == ["broken"]

@@ -161,6 +161,63 @@ same blob must fail under a wrong key (anti-vacuous, ADR-0016).
 3. Transport: egress-granted upload (ADR-0030) to OCI/IPFS, content addressing of the blob.
 4. Freshness: a signed manifest or counter against rollback.
 
+### Slice 2 (2026-12-17): the key comes from the host, the blob leaves through the hub
+
+Items 2 and 3 of the list above, in their smallest working form. Item 1 (large saves) and
+item 4 (freshness) are still open.
+
+**Key delivery.** The host boots the kernel with `save_key=<64 hex>`. The kernel keeps it in
+ring 0 and never hands it out. A citizen that holds the network capability asks for *its own*
+save key (`SYSINFO_HUBAUTH` mode 3) and gets
+
+```
+citizen_key = HMAC-SHA256(save_key, "qos-save-v1\n" || citizen name)
+```
+
+with the name taken from the kernel's process table (initrd basenames, fixed at build time).
+So `/bin/qsave` seals under the key for `qsave`, another program gets another key, and no
+program holds the host's. Nothing is typed, nothing is in argv, and the serial log holds no
+key (the gate checks all three values). The host must pass the **same** `save_key=` on a later
+boot to open an old save: unlike `hub_key=`, it is per machine, not per boot. A launcher
+should derive it per machine from one master it keeps (for example
+`HMAC(master, machine id)`), which is the "per-machine key" option of issue #281.
+
+The residuals of slice 1 still hold in a smaller form: the derived key is in the tool's memory
+while it runs, and it is wiped before exit. The key is also on QEMU's command line on the
+host, as `egress_key=` and `hub_key=` are.
+
+**Transport.** `qsave push <path>` seals, checks that the blob opens back to the input, and
+sends it as hex through the hub's guest door (ADR-0027) to a host tool, `saves.put`.
+`qsave pull <id>` fetches by id and opens. Both need `netrun`: the egress grant, the door's
+per-citizen list (`"qsave": ["saves.put", "saves.get"]`) and the hub's policy all apply.
+
+The host tool is `tools/qos-hub/qos_saves.py`, run by the hub's CLI connector. It:
+
+- stores **only well-formed QSAV1 blobs**. It holds no key and cannot check the MAC; the
+  shape check stops plaintext arriving by accident, not a guest that wants to leak;
+- names a save by the **SHA-256 of the blob**, never overwrites, and re-hashes on read;
+- is bounded (8192 bytes a save, 500 saves by default).
+
+The guest does not trust the store: after `put` it compares the returned id with its own hash
+of the blob, and after `get` it hashes what came back **before** any decryption. A store or
+door that returns other bytes is refused by content address; a blob sealed under another key
+is refused by the MAC.
+
+**Where "off-site" is.** The store is a directory on the host. Getting it off the machine is
+the host's job, with the host's credentials: sync that directory to private object storage
+(OCI Object Storage, R2). That keeps issue #281's rule (the storage key never enters the VM)
+and puts it one step further out: the key is not in the hub or the store either. What a
+bucket holds is ciphertext named by its hash. **Not built here:** the sync itself, mirrored
+deletion, and a restore drill from a real bucket. No bucket was used in testing.
+
+Rejected for this slice: uploading from the guest straight to a bucket (credentials in the
+VM, and a TLS stack the guest does not have); returning the host's key to ring 3; sealing in
+the kernel (crypto and file I/O in ring 0 for no gain while the tool is the only caller).
+
+Gate: `make ci-smoke-qsave-push` (three boots; CI job `qsave-push`). Revert-confirmed twice:
+a kernel that hands out `save_key` underived fails case a (the host's independent derivation
+no longer opens the blob); a guest that skips the content-address check fails case g.
+
 ## Consequences
 
 - Off-site holders see only ciphertext, and any change to a blob is detected before plaintext exists.

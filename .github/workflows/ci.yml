@@ -521,6 +521,24 @@ jobs:
     - name: Boot a guest and ask the hub from inside it
       run: make ci-smoke-hub-guest
 
+  qsave-push:
+    name: Off-site saves (ADR-0034 slice 2, host key in, sealed blob out through the hub)
+    runs-on: ubuntu-26.04   # explicit image, see #346
+    needs: [build]
+    # Single-sourced `make ci-smoke-qsave-push`: three boots. The kernel takes save_key=,
+    # /bin/qsave seals and pushes through the hub's keyed door to the real saves connector
+    # (standard library only), and a later boot pulls and opens the save.
+    steps:
+    - name: Checkout code
+      uses: actions/checkout@v4
+    - name: Install dependencies
+      run: |
+        sudo apt-get update
+        sudo apt-get install -y build-essential qemu-system-x86 nasm
+        rustup target add x86_64-unknown-none   # the Rust citizens (user/rust, #263)
+    - name: Seal a save in the guest, store it on the host, restore it on a later boot
+      run: make ci-smoke-qsave-push
+
   rebirth-auth:
     name: Rebirth fail-closed gate (#374, a reborn fieldsyncd holds the wire)
     runs-on: ubuntu-26.04   # explicit image, see #346

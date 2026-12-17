@@ -15,6 +15,7 @@
 
 #define REQ_LABEL "qos-hub-req-v1\n"
 #define REP_LABEL "qos-hub-rep-v1\n"
+#define SAVE_LABEL "qos-save-v1\n"
 
 static uint8_t hub_key[32];
 static int hub_have;
@@ -32,30 +33,53 @@ static int hexval(char c) {
     return -1;
 }
 
-void hubkey_set(const char *hex) {
-    uint8_t k[32];
+/* 64 hex digits into 32 bytes; 0 if `hex` is anything else. */
+static int parse_key(const char *hex, uint8_t out[32]) {
     int n = 0;
     while (hex[n]) {
         n++;
     }
     if (n != 64) {
-        boot_log("HUB: hub_key refused: 64 hex digits expected (requests stay unsigned)");
-        return;
+        return 0;
     }
+    uint8_t k[32];
     for (int i = 0; i < 32; i++) {
         int hi = hexval(hex[2 * i]), lo = hexval(hex[2 * i + 1]);
         if (hi < 0 || lo < 0) {
-            boot_log("HUB: hub_key refused: 64 hex digits expected (requests stay unsigned)");
-            return;
+            return 0;
         }
         k[i] = (uint8_t)((hi << 4) | lo);
     }
     for (int i = 0; i < 32; i++) {
-        hub_key[i] = k[i];
+        out[i] = k[i];
         k[i] = 0;
+    }
+    return 1;
+}
+
+void hubkey_set(const char *hex) {
+    if (!parse_key(hex, hub_key)) {
+        boot_log("HUB: hub_key refused: 64 hex digits expected (requests stay unsigned)");
+        return;
     }
     hub_have = 1;
     boot_log("HUB: door key set: the kernel signs this boot's hub requests");
+}
+
+static uint8_t save_key[32];
+static int save_have;
+
+void savekey_set(const char *hex) {
+    if (!parse_key(hex, save_key)) {
+        boot_log("SAVE: save_key refused: 64 hex digits expected (no host save key this boot)");
+        return;
+    }
+    save_have = 1;
+    boot_log("SAVE: host save key set: citizens seal with a key derived per citizen");
+}
+
+int savekey_present(void) {
+    return save_have;
 }
 
 int hubkey_present(void) {
@@ -118,4 +142,9 @@ int hubkey_verify_reply(const char *name, const uint8_t *msg, uint32_t len,
         want[i] = 0;
     }
     return ok;
+}
+
+void savekey_for(const char *name, uint8_t out[HUBKEY_TAG_LEN]) {
+    uint32_t n = assemble(macbuf, SAVE_LABEL, name, 0, 0);
+    hmac_sha256(save_key, 32, macbuf, n - 1, out); /* without assemble's trailing newline */
 }
