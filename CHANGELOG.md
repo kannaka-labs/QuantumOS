@@ -14,6 +14,12 @@ Full per-PR provenance: `git log` and the PR list on GitHub.
 - `scripts/check_irq_primitives.py` (#355) fails the build when the per-file counts of `cli`,
   `sti`, `pushfq` and `popfq` differ from the inventory, up or down.
 
+### CI
+- `make ci-smoke`, the core suite, runs in CI as its own job. No job ran it, and it had been
+  failing on `main` since the e1000 driver landed (#252): QEMU's default NIC bound, so the
+  suite's last check, the NIC-less boot, could not pass. The boot now passes `-nic none`, and
+  the check also requires `NET: no network device found` and that no driver claims a NIC.
+
 ### Host tools
 - `qos-hub` connectors in the example config: kannaka-hdl, kannaka-apps and the Hive's `buzz` CLI
   (#348), kannaka-lens (#349), kannaka-cannon's MCP server (#350), kannaka-crystal (#351),
