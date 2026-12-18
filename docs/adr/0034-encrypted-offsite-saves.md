@@ -245,6 +245,19 @@ the bucket.
 - **Object name.** `<prefix><id>/<name>`, so one listing gives ids and names and a restore
   needs no second call per object.
 
+**Amended the same day: a second transport.** `"api": "oci"` in the config uses OCI's own
+API through the `oci` package and an API signing key. Slice 3 was first written without
+noticing that `tools/qos-console/backup_saves.py` (#282) already reaches OCI that way, with
+a user scoped to one bucket; a host set up for it would have needed a second kind of
+credential for no reason. Both transports now sit behind the same three calls (list, put,
+get) and the same checks. On this path an upload carries `If-None-Match: *`, so the store
+refuses a replacement; on the S3 path Oracle's page does not promise that header, and the
+tool relies on listing first. The two tools stay separate on purpose: `backup_saves.py`
+mirrors deletions for machines that expire, and holds the key; this one never deletes and
+holds none. They must not share a bucket. Tested with the real `oci` client against a
+loopback server on OCI's paths, and with a stand-in client; removing `If-None-Match` fails
+three tests.
+
 Not built: freshness (item 4 above; a bucket can still serve an older valid save), large
 saves (item 1), and a timer unit. **Not run against OCI.** The checks were: Amazon's three
 published signature examples; a test server that verifies each request's signature from the
