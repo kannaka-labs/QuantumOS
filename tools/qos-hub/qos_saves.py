@@ -3,9 +3,9 @@
 
 A guest seals a save with a key it got from its kernel and hands the sealed blob to the hub
 (`/bin/qsave push`). The hub runs this tool, which keeps the blob in a directory. That
-directory is what leaves the machine: sync it to private object storage with whatever the host
-already uses (see tools/qos-hub/README.md). The storage credentials therefore stay with the
-host's sync job and never enter the VM or this tool.
+directory is what leaves the machine: `qos_saves_bucket.py`, run by the host, carries it to a
+private bucket (see tools/qos-hub/README.md). The storage credentials therefore stay with that
+program and never enter the VM or this tool.
 
     qos_saves.py put  --dir D --name hello.txt --hex <sealed blob as hex>
     qos_saves.py get  --dir D --id <64 hex>

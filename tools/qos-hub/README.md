@@ -391,15 +391,70 @@ qsh> netrun /bin/qsave pull 87298e58...
   bucket is not.
 - **The store holds no key** and sees ciphertext only. It cannot tell a good save from a
   well-formed blob of noise; the guest's MAC check does that on the way back.
-- **Off-site is one more step, and it is yours.** The saves are files in the connector's
-  `cwd` (`~/.qos/saves-offsite`). Sync that directory to private object storage with the
-  credentials the host already has, for example `rclone sync ~/.qos/saves-offsite
-  remote:bucket/qos-saves`. Nothing here does that for you yet, and no bucket was used in
-  testing.
+- **Off-site is one more step: `qos_saves_bucket.py`.** The saves are files in the
+  connector's `cwd` (`~/.qos/saves-offsite`); the next section carries them to a bucket.
 - **Size.** One save is at most 3072 bytes of plaintext (ADR-0034 slice 1's cap).
 
 Gates: `make ci-smoke-hub-guest` boots four guests against real doors; `make
 ci-smoke-qsave-push` boots three for the save path.
+
+### The bucket (`qos_saves_bucket.py`)
+
+`qos_saves_bucket.py` copies the save directory to an object-storage bucket and brings a
+bucket back into an empty directory on a new machine (ADR-0034 slice 3). It speaks the S3 wire
+protocol with Signature Version 4, which OCI Object Storage accepts on its Amazon S3
+Compatibility API. It runs on the host, outside the hub: no guest and no hub tool can start
+it, and the bucket credentials are read by this one program.
+
+```
+qos_saves_bucket.py check  --config ~/.qos/saves-bucket.json
+qos_saves_bucket.py status --config ~/.qos/saves-bucket.json --dir ~/.qos/saves-offsite
+qos_saves_bucket.py push   --config ~/.qos/saves-bucket.json --dir ~/.qos/saves-offsite
+qos_saves_bucket.py pull   --config ~/.qos/saves-bucket.json --dir ~/.qos/saves-offsite
+```
+
+Setting it up against OCI:
+
+1. Create a private bucket (Storage, Buckets). Note the tenancy's Object Storage namespace
+   and the region identifier, for example `us-ashburn-1`.
+2. Create a Customer Secret Key (Profile, User settings, Customer Secret Keys, Generate
+   Secret Key). The secret is shown once. Put it alone in `~/.qos/saves-bucket.secret` and
+   `chmod 600` the file. The access key is listed beside the key's name afterwards.
+3. Copy `saves-bucket.example.json` to `~/.qos/saves-bucket.json`, fill in the namespace,
+   region, bucket and access key, and `chmod 600` it. The tool refuses either file if group
+   or other can read it, refuses a config that carries the secret inline, and refuses a
+   plain `http` endpoint unless it is a loopback address.
+4. `check`, then `push`. To run it on a timer, call `push` from cron or a systemd timer as
+   the user who owns `~/.qos`.
+
+A dedicated user whose policy covers that one bucket is safer than a personal key. The tool
+needs to list the bucket, create objects and read them; it never deletes or overwrites, so
+the policy does not need to allow either.
+
+Do not point it at a bucket the provider broker leased (`tools/provider-broker`, kind
+`bucket`). A lease ends with the bucket emptied and deleted, which is right for scratch
+space and wrong for saves. Make the saves bucket by hand and keep it out of the broker's
+compartment, so the broker's identity cannot remove it. The broker's own user is set up
+with API keys only and cannot hold a Customer Secret Key unless that capability is turned
+on for it.
+
+What it does and does not do:
+
+- **Ciphertext only, both ways.** Before a file leaves, and before a downloaded object is
+  kept, the tool checks the QSAV1 shape and that the SHA-256 of the bytes equals the id in
+  the name. A bucket object that fails is reported and skipped.
+- **`push` reads back.** A save is reported `off-site` only after it was downloaded again
+  and its hash matched.
+- **Nothing is deleted or replaced**, in the directory or in the bucket. Removing a save
+  from the bucket is done by hand in the console.
+- **An object is named `<prefix><id>/<name>`.** Give each machine its own prefix.
+- **Not tested against OCI.** The signer reproduces the three worked examples in Amazon's
+  Signature Version 4 documentation, the tests run against a server that checks each
+  request's signature from the bytes it received, and one push, second push and pull were
+  run by hand against `rclone serve s3`. No request has been sent to an OCI bucket. Run
+  `check` first; if OCI differs, that is where it will show.
+- **No freshness.** A bucket that gives back an older, valid save is not detected
+  (ADR-0034, item 4).
 
 ## Trust boundary
 

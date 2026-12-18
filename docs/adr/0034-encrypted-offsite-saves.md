@@ -208,7 +208,8 @@ the host's job, with the host's credentials: sync that directory to private obje
 (OCI Object Storage, R2). That keeps issue #281's rule (the storage key never enters the VM)
 and puts it one step further out: the key is not in the hub or the store either. What a
 bucket holds is ciphertext named by its hash. **Not built here:** the sync itself, mirrored
-deletion, and a restore drill from a real bucket. No bucket was used in testing.
+deletion, and a restore drill from a real bucket. No bucket was used in testing. (Slice 3,
+below, builds the sync.)
 
 Rejected for this slice: uploading from the guest straight to a bucket (credentials in the
 VM, and a TLS stack the guest does not have); returning the host's key to ring 3; sealing in
@@ -217,6 +218,41 @@ the kernel (crypto and file I/O in ring 0 for no gain while the tool is the only
 Gate: `make ci-smoke-qsave-push` (three boots; CI job `qsave-push`). Revert-confirmed twice:
 a kernel that hands out `save_key` underived fails case a (the host's independent derivation
 no longer opens the blob); a guest that skips the content-address check fails case g.
+
+### Slice 3 (2026-12-18): the directory reaches a bucket
+
+`tools/qos-hub/qos_saves_bucket.py` carries the host directory to a bucket (`push`) and a
+bucket into a directory (`pull`). It is a host program, run by the person or a timer, and it
+is not a hub tool: a guest can ask the hub to keep a save, and cannot ask anything to talk to
+the bucket.
+
+- **Protocol.** S3 with Signature Version 4 over https, which OCI Object Storage accepts on
+  its Amazon S3 Compatibility API with a Customer Secret Key. Standard library only. OCI's
+  native API was not used because its request signing needs RSA, which the standard library
+  does not have. The listing uses the original ListObjects call with `marker`, because
+  Oracle's support page lists that call and does not list ListObjectsV2. No user metadata
+  and no conditional headers are sent, for the same reason: Oracle's page does not say they
+  are supported.
+- **Credentials.** A config file and a separate secret file, both refused unless private to
+  the owner. The secret is never printed, never on a command line, and an error from the
+  store is reduced to its status and error code before it is shown.
+- **What crosses.** Each blob is re-checked on the way out and on the way in: QSAV1 shape,
+  and SHA-256 equal to the id in its name. The request carries the blob's SHA-256 as the
+  signed payload hash. `push` then downloads the object and compares the hash before it
+  reports the save as off-site.
+- **No deletion, no overwrite**, on either side. Mirrored deletion is left out on purpose: a
+  sync that deletes would let a wiped directory empty the bucket.
+- **Object name.** `<prefix><id>/<name>`, so one listing gives ids and names and a restore
+  needs no second call per object.
+
+Not built: freshness (item 4 above; a bucket can still serve an older valid save), large
+saves (item 1), and a timer unit. **Not run against OCI.** The checks were: Amazon's three
+published signature examples; a test server that verifies each request's signature from the
+bytes received with its own code; and a manual push, repeat push and pull of seven saves
+against `rclone serve s3` (rclone 1.76.1), which also rejected a wrong secret. Tests:
+`tools/qos-hub/test_qos_saves_bucket.py`, run by the QOS Console workflow. Five guarantees
+were removed one at a time and a test failed each time: the check on pulled objects, the
+read-back, the re-check of local files, the https rule, and the truthful payload hash.
 
 ## Consequences
 
