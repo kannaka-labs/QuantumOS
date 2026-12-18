@@ -25,7 +25,8 @@ Full per-PR provenance: `git log` and the PR list on GitHub.
   slice 3, #281): `check`, `status`, `push`, `pull`. Written for OCI Object Storage's S3
   Compatibility API with a Customer Secret Key; standard library only. Ciphertext only, each
   upload read back and compared, nothing deleted or overwritten. Not yet run against an OCI
-  bucket.
+  bucket. `"api": "oci"` in its config uses OCI's own API and an API signing key instead, the
+  identity `backup_saves.py` already uses; uploads there carry `If-None-Match: *`.
 - The hub's guest door returns a failed tool's own output to the guest (`HUB: failed` plus what
   the tool said), and takes requests and replies up to 8192 bytes (was 4096).
 - `qos-hub` connectors in the example config: kannaka-hdl, kannaka-apps and the Hive's `buzz` CLI
