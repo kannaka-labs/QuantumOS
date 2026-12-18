@@ -1,0 +1,8 @@
+{
+  "endpoint": "https://NAMESPACE.compat.objectstorage.us-ashburn-1.oci.customer-oci.com",
+  "region": "us-ashburn-1",
+  "bucket": "qos-saves",
+  "prefix": "desk/",
+  "access_key": "THE-ACCESS-KEY-OF-A-CUSTOMER-SECRET-KEY",
+  "secret_key_file": "~/.qos/saves-bucket.secret"
+}
