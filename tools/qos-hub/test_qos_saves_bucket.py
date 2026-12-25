@@ -284,3 +284,212 @@ def test_an_unreachable_bucket_is_a_refusal_not_a_traceback(bucket, capsys):
     rewrite(bucket, endpoint="http://127.0.0.1:1")
     assert qb.main(["check", "--config", bucket.cfg_path, "--timeout", "2"]) == 2
     assert "cannot reach the bucket" in capsys.readouterr().err
+
+
+# ---- OCI's own API ---------------------------------------------------------------------------
+
+class OciError(Exception):
+    def __init__(self, status, code):
+        self.status, self.code, self.message = status, code, "request id and other detail: secret echo"
+
+
+class Obj:
+    def __init__(self, **kw):
+        self.__dict__.update(kw)
+
+
+class FakeOciClient:
+    """list_objects, put_object and get_object with the arguments and results the oci package uses."""
+
+    def __init__(self, page=2):
+        self.objects, self.calls, self.page, self.corrupt = {}, [], page, False
+
+    def list_objects(self, ns, bucket, prefix=None, start=None, limit=None, fields=None):
+        self.calls.append("list")
+        assert (ns, bucket, fields) == ("ns1", "qos-saves", "name,size")
+        names = sorted(k for k in self.objects if k.startswith(prefix or "") and k >= (start or ""))
+        page, rest = names[:self.page], names[self.page:]
+        return Obj(data=Obj(objects=[Obj(name=k, size=len(self.objects[k])) for k in page],
+                            next_start_with=rest[0] if rest else None))
+
+    def put_object(self, ns, bucket, name, body, if_none_match=None):
+        self.calls.append("put")
+        if if_none_match != "*":
+            raise OciError(400, "MissingIfNoneMatch")
+        if name in self.objects:
+            raise OciError(412, "IfNoneMatchFailed")
+        self.objects[name] = body[:-1] + bytes([body[-1] ^ 1]) if self.corrupt else body
+
+    def get_object(self, ns, bucket, name):
+        self.calls.append("get")
+        if name not in self.objects:
+            raise OciError(404, "ObjectNotFound")
+        import io
+        return Obj(data=Obj(raw=io.BytesIO(self.objects[name])))
+
+
+def oci_bucket(client):
+    cfg = {"api": "oci", "namespace": "ns1", "bucket": "qos-saves", "prefix": "desk/"}
+    return qb.OciBucket(cfg, client=client, service_error=OciError)
+
+
+def test_oci_api_push_then_pull_on_a_new_machine_and_no_replacement(tmp_path):
+    client, said = FakeOciClient(), []
+    here, there = tmp_path / "here", tmp_path / "there"
+    ids = fill(here, 5)
+    assert qb.push(oci_bucket(client), str(here), 8192, 500, said.append) == (5, 0)
+    assert client.objects == {f"desk/{s}/m{i}.img": b for i, (s, b) in enumerate(ids.items())}
+    client.calls.clear()
+    assert qb.push(oci_bucket(client), str(here), 8192, 500, said.append) == (0, 0)
+    assert set(client.calls) == {"list"}
+    assert qb.pull(oci_bucket(client), str(there), 8192, 500, said.append) == (5, 0)
+    assert {s: qs.get(str(there), s) for s in ids} == ids
+
+
+def test_oci_api_an_object_already_under_the_name_is_kept_and_a_foreign_one_is_not_counted(tmp_path):
+    client, said = FakeOciClient(), []
+    here = tmp_path / "here"
+    (sid,) = fill(here, 1)
+    b = oci_bucket(client)
+    client.objects[f"desk/{sid}/m0.img"] = b"someone else's bytes"
+    b.put(sid, "m0.img", qs.get(str(here), sid))                       # 412: not replaced, no error
+    assert client.objects[f"desk/{sid}/m0.img"] == b"someone else's bytes"
+    del client.objects[f"desk/{sid}/m0.img"]
+    client.corrupt = True
+    assert qb.push(b, str(here), 8192, 500, said.append) == (0, 1) and "the bytes differ" in said[-1]
+
+
+def test_oci_api_pull_checks_objects_and_errors_show_only_status_and_code(tmp_path):
+    client, said = FakeOciClient(), []
+    good = sealed(b"good")
+    gid = hashlib.sha256(good).hexdigest()
+    client.objects = {f"desk/{gid}/good.img": good, f"desk/{'b' * 64}/swapped.img": good,
+                      f"desk/{'c' * 64}/big.img": b"x" * 9000, "desk/notes.txt": b"stray"}
+    there = tmp_path / "there"
+    assert qb.pull(oci_bucket(client), str(there), 8192, 500, said.append) == (1, 2)
+    assert [s for s, _z, _n in qs.listing(str(there))] == [gid]
+    with pytest.raises(qb.Refused) as e:
+        oci_bucket(client).get("d" * 64, "gone.img", 8192)
+    assert str(e.value) == "download refused: HTTP 404 ObjectNotFound"
+
+
+@pytest.mark.parametrize("changes,why", [
+    ({"namespace": None}, "namespace"), ({"bucket": "a/b"}, "bucket"), ({"prefix": "../"}, "prefix"),
+    ({"api": "swift"}, "api"), ({"oci_config": "/nonexistent/oci.conf"}, "OCI config"),
+])
+def test_oci_api_config_is_checked(tmp_path, capsys, changes, why):
+    conf = tmp_path / "oci.conf"
+    conf.write_text("[DEFAULT]\n")
+    os.chmod(conf, 0o600)
+    cfg = {"api": "oci", "oci_config": str(conf), "namespace": "ns1", "bucket": "qos-saves", "prefix": "desk/", **changes}
+    path = tmp_path / "b.json"
+    path.write_text(json.dumps({k: v for k, v in cfg.items() if v is not None}))
+    os.chmod(path, 0o600)
+    assert qb.main(["check", "--config", str(path)]) == 2
+    assert why in capsys.readouterr().err
+
+
+@pytest.mark.skipif(os.name != "posix", reason="mode bits")
+def test_oci_api_a_config_file_others_can_read_is_refused(tmp_path, capsys):
+    conf = tmp_path / "oci.conf"
+    conf.write_text("[DEFAULT]\n")
+    os.chmod(conf, 0o644)
+    path = tmp_path / "b.json"
+    path.write_text(json.dumps({"api": "oci", "oci_config": str(conf), "namespace": "ns1", "bucket": "b"}))
+    os.chmod(path, 0o600)
+    assert qb.main(["check", "--config", str(path)]) == 2
+    assert "readable by others" in capsys.readouterr().err
+
+
+# ---- the real oci package, against a loopback server that speaks OCI's Object Storage paths ----
+
+class FakeOciHttp(http.server.BaseHTTPRequestHandler):
+    protocol_version = "HTTP/1.1"
+
+    def log_message(self, *a):
+        pass
+
+    def _send(self, status, body=b"", ctype="application/json"):
+        self.send_response(status)
+        self.send_header("Content-Type", ctype)
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("opc-request-id", "test")
+        self.send_header("Connection", "close")
+        self.end_headers()
+        self.wfile.write(body)
+
+    def _err(self, status, code):
+        self._send(status, json.dumps({"code": code, "message": "secret echo"}).encode())
+
+    def _handle(self):
+        srv = self.server
+        body = self.rfile.read(int(self.headers.get("Content-Length") or 0))
+        raw_path, _, raw_query = self.path.partition("?")
+        path, query = urllib.parse.unquote(raw_path), dict(urllib.parse.parse_qsl(raw_query))
+        srv.seen.append(self.command)
+        if 'keyId="' not in self.headers.get("Authorization", ""):
+            return self._err(401, "NotAuthenticated")
+        base = "/n/ns1/b/qos-saves/o"
+        if self.command == "GET" and path == base:
+            names = sorted(k for k in srv.objects if k.startswith(query.get("prefix", "")) and k >= query.get("start", ""))
+            limit = min(int(query.get("limit", "1000")), srv.page)
+            out = {"objects": [{"name": k, "size": len(srv.objects[k])} for k in names[:limit]]}
+            if names[limit:]:
+                out["nextStartWith"] = names[limit]
+            return self._send(200, json.dumps(out).encode())
+        if not path.startswith(base + "/"):
+            return self._err(404, "BucketNotFound")
+        name = path[len(base) + 1:]
+        if self.command == "GET":
+            if name not in srv.objects:
+                return self._err(404, "ObjectNotFound")
+            return self._send(200, srv.objects[name], "application/octet-stream")
+        if self.command == "PUT":
+            if self.headers.get("if-none-match") != "*":
+                return self._err(400, "MissingIfNoneMatch")
+            if name in srv.objects:
+                return self._err(412, "IfNoneMatchFailed")
+            srv.objects[name] = body
+            return self._send(200)
+        return self._err(405, "MethodNotAllowed")
+
+    do_GET = do_PUT = do_DELETE = do_POST = do_HEAD = _handle
+
+
+def test_the_real_oci_package_carries_saves_through_its_own_client(tmp_path):
+    oci = pytest.importorskip("oci")
+    rsa = pytest.importorskip("cryptography.hazmat.primitives.asymmetric.rsa")
+    from cryptography.hazmat.primitives import serialization
+    key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+    pem = tmp_path / "key.pem"
+    pem.write_bytes(key.private_bytes(serialization.Encoding.PEM, serialization.PrivateFormat.TraditionalOpenSSL,
+                                      serialization.NoEncryption()))
+    os.chmod(pem, 0o600)
+    srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), FakeOciHttp)
+    srv.objects, srv.seen, srv.page = {}, [], 2
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    try:
+        conf = {"user": "ocid1.user.oc1..aaaaaaaatest", "tenancy": "ocid1.tenancy.oc1..aaaaaaaatest",
+                "fingerprint": "00:11:22:33:44:55:66:77:88:99:aa:bb:cc:dd:ee:ff", "key_file": str(pem),
+                "region": "us-ashburn-1"}
+        client = oci.object_storage.ObjectStorageClient(
+            conf, service_endpoint=f"http://127.0.0.1:{srv.server_address[1]}", timeout=(5, 5),
+            retry_strategy=oci.retry.NoneRetryStrategy())
+        cfg = {"api": "oci", "namespace": "ns1", "bucket": "qos-saves", "prefix": "desk/"}
+        bucket = qb.OciBucket(cfg, client=client, service_error=oci.exceptions.ServiceError)
+        here, there, said = tmp_path / "here", tmp_path / "there", []
+        ids = fill(here, 5)
+        assert qb.push(bucket, str(here), 8192, 500, said.append) == (5, 0)
+        assert srv.objects == {f"desk/{s}/m{i}.img": b for i, (s, b) in enumerate(ids.items())}
+        assert qb.push(bucket, str(here), 8192, 500, said.append) == (0, 0)
+        bucket.put(next(iter(ids)), "m0.img", b"a replacement")           # 412 from the store: kept as it was
+        assert srv.objects == {f"desk/{s}/m{i}.img": b for i, (s, b) in enumerate(ids.items())}
+        assert qb.pull(bucket, str(there), 8192, 500, said.append) == (5, 0)
+        assert {s: qs.get(str(there), s) for s in ids} == ids
+        with pytest.raises(qb.Refused) as e:
+            bucket.get("d" * 64, "gone.img", 8192)
+        assert str(e.value) == "download refused: HTTP 404 ObjectNotFound"
+        assert "DELETE" not in srv.seen and "POST" not in srv.seen
+    finally:
+        srv.shutdown()
+        srv.server_close()

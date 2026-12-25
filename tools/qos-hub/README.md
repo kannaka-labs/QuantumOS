@@ -401,10 +401,20 @@ ci-smoke-qsave-push` boots three for the save path.
 ### The bucket (`qos_saves_bucket.py`)
 
 `qos_saves_bucket.py` copies the save directory to an object-storage bucket and brings a
-bucket back into an empty directory on a new machine (ADR-0034 slice 3). It speaks the S3 wire
-protocol with Signature Version 4, which OCI Object Storage accepts on its Amazon S3
-Compatibility API. It runs on the host, outside the hub: no guest and no hub tool can start
-it, and the bucket credentials are read by this one program.
+bucket back into an empty directory on a new machine (ADR-0034 slice 3). It runs on the host,
+outside the hub: no guest and no hub tool can start it, and the bucket credentials are read
+by this one program. It reaches OCI Object Storage in one of two ways, set by `"api"` in the
+config:
+
+| `"api"` | Protocol | Credential | Needs |
+|---|---|---|---|
+| `"s3"` (default) | S3 with Signature Version 4, OCI's Amazon S3 Compatibility API | a Customer Secret Key | the standard library |
+| `"oci"` | OCI's own Object Storage API | an API signing key in an OCI config file | `pip install oci` |
+
+Use `"oci"` on a host that already has an OCI config file, as the console's
+`backup_saves.py` and the provider broker do: it is the same kind of identity, and uploads
+carry `If-None-Match: *`, so the store itself refuses to replace an object. Use `"s3"` where
+adding a package is unwelcome or the bucket is not Oracle's.
 
 ```
 qos_saves_bucket.py check  --config ~/.qos/saves-bucket.json
@@ -413,7 +423,17 @@ qos_saves_bucket.py push   --config ~/.qos/saves-bucket.json --dir ~/.qos/saves-
 qos_saves_bucket.py pull   --config ~/.qos/saves-bucket.json --dir ~/.qos/saves-offsite
 ```
 
-Setting it up against OCI:
+Setting it up with `"api": "oci"`: give an OCI user an API key and a policy for the one
+bucket, as `tools/qos-console/README.md` describes for `qos-backup`, and write
+
+```json
+{"api": "oci", "oci_config": "/etc/qos-backup/oci.conf", "oci_profile": "DEFAULT",
+ "namespace": "NAMESPACE", "bucket": "qos-saves", "prefix": "desk/"}
+```
+
+Use a bucket of its own. `backup_saves.py` owns `qos-console-saves` and deletes there.
+
+Setting it up with `"api": "s3"`:
 
 1. Create a private bucket (Storage, Buckets). Note the tenancy's Object Storage namespace
    and the region identifier, for example `us-ashburn-1`.
@@ -448,11 +468,13 @@ What it does and does not do:
 - **Nothing is deleted or replaced**, in the directory or in the bucket. Removing a save
   from the bucket is done by hand in the console.
 - **An object is named `<prefix><id>/<name>`.** Give each machine its own prefix.
-- **Not tested against OCI.** The signer reproduces the three worked examples in Amazon's
-  Signature Version 4 documentation, the tests run against a server that checks each
-  request's signature from the bytes it received, and one push, second push and pull were
-  run by hand against `rclone serve s3`. No request has been sent to an OCI bucket. Run
-  `check` first; if OCI differs, that is where it will show.
+- **Not tested against OCI.** For `"s3"`: the signer reproduces the three worked examples
+  in Amazon's Signature Version 4 documentation, the tests run against a server that checks
+  each request's signature from the bytes it received, and one push, second push and pull
+  were run by hand against `rclone serve s3`. For `"oci"`: a test drives the real `oci`
+  package's client against a loopback server that answers on OCI's Object Storage paths.
+  No request has been sent to an OCI bucket by either. Run `check` first; if OCI differs,
+  that is where it will show.
 - **No freshness.** A bucket that gives back an older, valid save is not detected
   (ADR-0034, item 4).
 

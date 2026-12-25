@@ -12,7 +12,8 @@ bucket and a Customer Secret Key; any other S3-compatible store works the same w
     qos_saves_bucket.py push   --config C --dir D    upload what the bucket lacks, read each back
     qos_saves_bucket.py pull   --config C --dir D    download what the directory lacks
 
-The config is a JSON file only its owner can read:
+There are two ways to reach an OCI bucket, chosen by "api" in the config. The first is the
+default. The config is a JSON file only its owner can read:
 
     {"endpoint":   "https://<namespace>.compat.objectstorage.<region>.oci.customer-oci.com",
      "region":     "us-ashburn-1",
@@ -20,6 +21,19 @@ The config is a JSON file only its owner can read:
      "prefix":     "desk/",
      "access_key": "<the Customer Secret Key's access key>",
      "secret_key_file": "~/.qos/saves-bucket.secret"}
+
+    {"api":        "oci",
+     "oci_config": "/etc/qos-backup/oci.conf",
+     "oci_profile": "DEFAULT",
+     "namespace":  "<the tenancy's Object Storage namespace>",
+     "bucket":     "qos-saves",
+     "prefix":     "desk/"}
+
+"api": "oci" uses OCI's own API through the `oci` Python package (pip install oci), signed
+with the API key the OCI config file names. It is the same kind of identity
+tools/qos-console/backup_saves.py and the provider broker already use, so a host set up for
+either needs no second kind of key. With this API an upload carries If-None-Match: *, so the
+store itself refuses to replace an object.
 
 What it guarantees:
   * It runs on the host, outside the hub. The bucket credentials are read here and nowhere
@@ -92,6 +106,28 @@ def load_config(path: str) -> dict:
         raise Refused("the config is not JSON") from None
     if not isinstance(raw, dict):
         raise Refused("the config is not a JSON object")
+    api = raw.get("api", "s3")
+    if api not in ("s3", "oci"):
+        raise Refused("\"api\" is \"s3\" or \"oci\"")
+    prefix = raw.get("prefix", "")
+    if not isinstance(prefix, str) or not PREFIX.fullmatch(prefix):
+        raise Refused("\"prefix\" is empty or path segments of letters, digits, dot, dash, underscore, each ending in /")
+    if api == "oci":
+        for field in ("oci_config", "namespace", "bucket"):
+            if not isinstance(raw.get(field), str) or not raw[field]:
+                raise Refused(f"the config needs a string \"{field}\"")
+        if not BUCKET.fullmatch(raw["bucket"]) or not BUCKET.fullmatch(raw["namespace"]):
+            raise Refused("\"bucket\" or \"namespace\" holds a character it cannot")
+        profile = raw.get("oci_profile", "DEFAULT")
+        if not isinstance(profile, str) or not profile:
+            raise Refused("\"oci_profile\" is a string")
+        oci_config = os.path.expanduser(raw["oci_config"])
+        try:
+            _private(oci_config, "the OCI config file")
+        except OSError:
+            raise Refused("cannot read the OCI config file") from None
+        return {"api": "oci", "oci_config": oci_config, "oci_profile": profile, "namespace": raw["namespace"],
+                "bucket": raw["bucket"], "prefix": prefix}
     for field in ("endpoint", "region", "bucket", "access_key", "secret_key_file"):
         if not isinstance(raw.get(field), str) or not raw[field]:
             raise Refused(f"the config needs a string \"{field}\"")
@@ -102,9 +138,6 @@ def load_config(path: str) -> dict:
         raise Refused("\"endpoint\" is a bare https URL: scheme, host and optional port")
     if url.scheme == "http" and not _loopback(url.hostname):
         raise Refused("\"endpoint\" must be https (http is taken only for a loopback address)")
-    prefix = raw.get("prefix", "")
-    if not isinstance(prefix, str) or not PREFIX.fullmatch(prefix):
-        raise Refused("\"prefix\" is empty or path segments of letters, digits, dot, dash, underscore, each ending in /")
     if not BUCKET.fullmatch(raw["bucket"]):
         raise Refused("\"bucket\" holds a character a bucket name cannot")
     if not REGION.fullmatch(raw["region"]):
@@ -118,7 +151,7 @@ def load_config(path: str) -> dict:
         raise Refused("cannot read the secret key file") from None
     if not secret:
         raise Refused("the secret key file is empty")
-    return {"scheme": url.scheme, "host": url.hostname, "port": url.port, "region": raw["region"],
+    return {"api": "s3", "scheme": url.scheme, "host": url.hostname, "port": url.port, "region": raw["region"],
             "bucket": raw["bucket"], "prefix": prefix, "access_key": raw["access_key"], "secret": secret}
 
 
@@ -214,14 +247,7 @@ class Bucket:
                     truncated = (el.text or "").strip() == "true"
                 elif tag == "NextMarker":
                     next_marker = el.text or ""
-            for key, size in keys:
-                m = KEY.fullmatch(key[len(prefix):]) if key.startswith(prefix) else None
-                if m and size.isdigit():
-                    saves.setdefault(m.group(1), (m.group(2), int(size)))
-                else:
-                    strays.append(key)
-                if len(saves) + len(strays) > max_objects:
-                    raise Refused(f"the bucket holds more than {max_objects} objects under the prefix")
+            _sort([(k, int(z) if z.isdigit() else -1) for k, z in keys], prefix, saves, strays, max_objects)
             if not truncated:
                 return saves, strays
             new = next_marker or (keys[-1][0] if keys else "")
@@ -239,6 +265,92 @@ class Bucket:
         if status != 200:
             raise Refused(f"download refused: {self._why(status, data)}")
         return data
+
+
+def _sort(keys, prefix: str, saves: dict, strays: list, max_objects: int) -> None:
+    """File (key, size) pairs from one listing page as saves or strays."""
+    for key, size in keys:
+        m = KEY.fullmatch(key[len(prefix):]) if key.startswith(prefix) else None
+        if m and isinstance(size, int) and size >= 0:
+            saves.setdefault(m.group(1), (m.group(2), size))
+        else:
+            strays.append(key)
+        if len(saves) + len(strays) > max_objects:
+            raise Refused(f"the bucket holds more than {max_objects} objects under the prefix")
+
+
+class _NoServiceError(Exception):
+    pass
+
+
+class OciBucket:
+    """The same three calls on OCI's own API, through the `oci` package and an API signing key."""
+
+    def __init__(self, cfg: dict, timeout: float = 30.0, client=None, service_error=None):
+        self.cfg = cfg
+        if client is None:
+            try:
+                import oci
+            except ImportError:
+                raise Refused("\"api\": \"oci\" needs the oci package: pip install oci") from None
+            try:
+                conf = oci.config.from_file(cfg["oci_config"], cfg["oci_profile"])
+                client = oci.object_storage.ObjectStorageClient(conf, timeout=(timeout, timeout))
+            except Exception as e:  # the SDK raises several unrelated types for a bad config
+                raise Refused(f"the OCI config cannot be used: {type(e).__name__}") from None
+            service_error = oci.exceptions.ServiceError
+        self.client, self.service_error = client, service_error or _NoServiceError
+
+    def _call(self, fn, *args, **kw):
+        try:
+            return fn(self.cfg["namespace"], self.cfg["bucket"], *args, **kw)
+        except self.service_error:
+            raise
+        except Exception as e:
+            raise Refused(f"cannot reach the bucket: {type(e).__name__}") from None
+
+    def _why(self, e) -> str:
+        """Status and error code. Never the message: it can carry request details."""
+        code = getattr(e, "code", "")
+        return f"HTTP {getattr(e, 'status', '?')}" + (f" {code}" if re.fullmatch(r"[A-Za-z0-9]{1,64}", str(code)) else "")
+
+    def listing(self, max_objects: int) -> tuple[dict, list[str]]:
+        saves, strays, start = {}, [], None
+        prefix = self.cfg["prefix"]
+        while True:
+            try:
+                data = self._call(self.client.list_objects, prefix=prefix, start=start, limit=PAGE,
+                                  fields="name,size").data
+            except self.service_error as e:
+                raise Refused(f"cannot list the bucket: {self._why(e)}") from None
+            _sort([(o.name, o.size) for o in data.objects], prefix, saves, strays, max_objects)
+            if not data.next_start_with:
+                return saves, strays
+            if data.next_start_with == start:
+                raise Refused("cannot list the bucket: the listing does not advance")
+            start = data.next_start_with
+
+    def put(self, sid: str, name: str, blob: bytes) -> None:
+        try:
+            self._call(self.client.put_object, f"{self.cfg['prefix']}{sid}/{name}", blob, if_none_match="*")
+        except self.service_error as e:
+            if getattr(e, "status", None) == 412:      # already there: the read-back decides if it is ours
+                return
+            raise Refused(f"upload refused: {self._why(e)}") from None
+
+    def get(self, sid: str, name: str, max_bytes: int) -> bytes:
+        try:
+            resp = self._call(self.client.get_object, f"{self.cfg['prefix']}{sid}/{name}")
+        except self.service_error as e:
+            raise Refused(f"download refused: {self._why(e)}") from None
+        data = resp.data.raw.read(max_bytes + 1)
+        if len(data) > max_bytes:
+            raise Refused(f"too large: more than {max_bytes} bytes")
+        return data
+
+
+def connect(cfg: dict, timeout: float = 30.0):
+    return OciBucket(cfg, timeout) if cfg["api"] == "oci" else Bucket(cfg, timeout)
 
 
 # ---- the three moves -------------------------------------------------------------------------
@@ -311,7 +423,7 @@ def main(argv=None) -> int:
             p.add_argument("--max-bytes", type=int, default=8192)
     a = ap.parse_args(argv)
     try:
-        bucket = Bucket(load_config(a.config), a.timeout)
+        bucket = connect(load_config(a.config), a.timeout)
         if a.cmd == "check":
             saves, strays = bucket.listing(a.max_files * 4)
             print(f"ok: {len(saves)} saves in the bucket, {len(strays)} other objects under the prefix")
